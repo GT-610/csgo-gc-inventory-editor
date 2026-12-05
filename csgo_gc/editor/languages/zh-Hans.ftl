@@ -302,3 +302,6 @@ btn-discard = 放弃修改
 item-badge-new = 新
 
 tab-overview = 全部物品
+
+select-template-hint = 请选择新物品的模板。
+modal-discard-title = 未保存的修改

@@ -1,3 +1,4 @@
+mod dialog;
 mod inventory_page;
 mod rcon_page;
 mod settings_page;

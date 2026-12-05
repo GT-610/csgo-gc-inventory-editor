@@ -1126,6 +1126,12 @@ impl CsgoInventoryEditor {
 
     /// Lets integration tests populate the index caches after they assign
     /// `inventory.items` directly, without exposing the cache internals.
+    /// Simulates the state after a partial load, where saving is refused.
+    #[cfg(test)]
+    pub fn block_writes_for_tests(&mut self) {
+        self.inventory_source = None;
+    }
+
     /// Marks the inventory as cleanly loaded so editing is allowed in tests.
     #[cfg(test)]
     pub fn set_inventory_snapshot_for_tests(&mut self, source: String) {

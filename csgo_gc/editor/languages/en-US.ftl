@@ -301,3 +301,6 @@ btn-discard = Discard
 item-badge-new = New!
 
 tab-overview = All Items
+
+select-template-hint = Choose the template for the new item.
+modal-discard-title = Unsaved changes

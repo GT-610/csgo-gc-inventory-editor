@@ -8,6 +8,7 @@ use crate::inventory::{
     get_attribute_fluent_key, get_attribute_value_display_name,
 };
 use crate::tr;
+use crate::ui::dialog::Dialog;
 use iced::widget::{
     button, column, container, pick_list, responsive, row, scrollable, text, text_input,
 };
@@ -38,6 +39,7 @@ pub(crate) enum InventoryMessage {
     Close(u64),
     StartCreate,
     ChooseTemplate(ItemTemplate),
+    ConfirmTemplate,
     CancelCreate,
     ShowPicker(SelectWindowPurpose, u64, Option<u32>),
     DismissPicker,
@@ -139,7 +141,10 @@ impl InventoryView {
             }
             Message::ChooseTemplate(template) if state.can_edit_inventory() => {
                 state.selected_template = Some(template);
+            }
+            Message::ConfirmTemplate if state.can_edit_inventory() => {
                 state.show_template_modal = false;
+                let template = state.selected_template.unwrap_or(ItemTemplate::Empty);
                 let purpose = if template.is_music_kit() {
                     SelectWindowPurpose::SelectMusicDef
                 } else if template.is_weapon_case() {
@@ -203,79 +208,105 @@ impl InventoryView {
                 .map(|message| text(message).size(14).into());
             page = page.push(scrollable(column(entries).spacing(4)).height(100));
         }
+        if let Some(tabs) = self.tab_bar(state) {
+            page = page.push(tabs);
+        }
+        let content: Element<'a, Message> = if let Some(id) = self.active
+            && let Some(draft) = state.edit_item_states.get(&id)
+            && let Some(index) = state.get_item_index(id)
+        {
+            page.push(item_detail(
+                state,
+                &state.inventory.items[index],
+                draft,
+                self,
+            ))
+            .into()
+        } else {
+            let add = button(text(tr!("btn-add-item")))
+                .on_press_maybe(state.can_edit_inventory().then_some(Message::StartCreate));
+            let search = text_input(&tr!("search"), &self.query).on_input(Message::Search);
+            let header = row![search, add].spacing(8);
+            if self.filtered.is_empty() {
+                page.push(header)
+                    .push(text(tr!("no-search-results")))
+                    .into()
+            } else {
+                page.push(header)
+                    .push(page_controls(
+                        self.page,
+                        self.filtered.len(),
+                        Message::ListPage,
+                    ))
+                    .push(item_grid(state, page_slice(&self.filtered, self.page)))
+                    .into()
+            }
+        };
+        self.with_dialogs(state, content)
+    }
+
+    /// Wraps `content` in whichever dialog is currently open.
+    ///
+    /// Dialogs are reserved for actions that cannot be undone from the same
+    /// screen: deleting an item, discarding edits, and replacing a stored
+    /// Storage Unit reference. Ordinary editing stays inline.
+    fn with_dialogs<'a>(
+        &'a self,
+        state: &'a CsgoInventoryEditor,
+        content: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        if state.show_template_modal && state.can_edit_inventory() {
+            return Dialog::new(
+                tr!("select-template"),
+                tr!("select-template-hint"),
+                tr!("btn-confirm"),
+                tr!("btn-cancel"),
+                Message::ConfirmTemplate,
+                Message::CancelCreate,
+            )
+            .body(template_choices(state.selected_template))
+            .show_over(content);
+        }
         if let Some(id) = state.delete_confirm_item_id
             && state.can_edit_inventory()
             && let Some(index) = state.get_item_index(id)
         {
             let name = state.get_item_display_name(&state.inventory.items[index]);
-            page = page
-                .push(text(tr!("modal-delete-message").replace("%1", &name)))
-                .push(
-                    row![
-                        button(text(tr!("btn-cancel"))).on_press(Message::DismissDelete),
-                        button(text(tr!("btn-delete")))
-                            .style(button::danger)
-                            .on_press(Message::Delete(id)),
-                    ]
-                    .spacing(8),
-                );
-        }
-        if state.show_template_modal && state.can_edit_inventory() {
-            return page.push(template_picker()).into();
+            return Dialog::new(
+                tr!("modal-delete-title"),
+                tr!("modal-delete-message").replace("%1", &name),
+                tr!("btn-delete"),
+                tr!("btn-cancel"),
+                Message::Delete(id),
+                Message::DismissDelete,
+            )
+            .destructive()
+            .details(vec![format!(
+                "{} {} · {} {}",
+                tr!("header-item-id"),
+                state.inventory.items[index].def_index,
+                tr!("item"),
+                id
+            )])
+            .show_over(content);
         }
         if let Some(id) = self.closing {
             let name = state
                 .get_item_index(id)
                 .map(|index| state.get_item_display_name(&state.inventory.items[index]))
                 .unwrap_or_default();
-            page = page
-                .push(text(tr!("modal-discard-message").replace("%1", &name)))
-                .push(
-                    row![
-                        button(text(tr!("btn-cancel")))
-                            .style(button::secondary)
-                            .on_press(Message::DismissClose),
-                        button(text(tr!("btn-discard")))
-                            .style(button::danger)
-                            .on_press(Message::ConfirmClose),
-                    ]
-                    .spacing(8),
-                );
+            return Dialog::new(
+                tr!("modal-discard-title"),
+                tr!("modal-discard-message").replace("%1", &name),
+                tr!("btn-discard"),
+                tr!("btn-cancel"),
+                Message::ConfirmClose,
+                Message::DismissClose,
+            )
+            .destructive()
+            .show_over(content);
         }
-        if let Some(tabs) = self.tab_bar(state) {
-            page = page.push(tabs);
-        }
-        if let Some(id) = self.active
-            && let Some(draft) = state.edit_item_states.get(&id)
-            && let Some(index) = state.get_item_index(id)
-        {
-            return page
-                .push(item_detail(
-                    state,
-                    &state.inventory.items[index],
-                    draft,
-                    self,
-                ))
-                .into();
-        }
-        let add = button(text(tr!("btn-add-item")))
-            .on_press_maybe(state.can_edit_inventory().then_some(Message::StartCreate));
-        let search = text_input(&tr!("search"), &self.query).on_input(Message::Search);
-        let header = row![search, add].spacing(8);
-        if self.filtered.is_empty() {
-            return page
-                .push(header)
-                .push(text(tr!("no-search-results")))
-                .into();
-        }
-        page.push(header)
-            .push(page_controls(
-                self.page,
-                self.filtered.len(),
-                Message::ListPage,
-            ))
-            .push(item_grid(state, page_slice(&self.filtered, self.page)))
-            .into()
+        content
     }
 
     /// A single row of item tabs, shown only when something is open so the
@@ -754,9 +785,11 @@ fn draft_from(item: &Item) -> EditItemState {
     }
 }
 
-fn template_picker() -> Element<'static, Message> {
+/// The template list shown inside the create-item dialog.
+fn template_choices<'a>(selected: Option<ItemTemplate>) -> Element<'a, Message> {
     use ItemTemplate::*;
-    let mut list = column![text(tr!("select-template")).size(22)].spacing(10);
+    let current = selected.unwrap_or(Empty);
+    let mut list = column![].spacing(4);
     for (template, label) in [
         (Empty, "template-empty"),
         (NormalWeapon, "template-normal-weapon"),
@@ -765,14 +798,19 @@ fn template_picker() -> Element<'static, Message> {
         (StatTrakMusicKit, "template-stattrack-musickit"),
         (WeaponCase, "template-weapon-case"),
     ] {
-        list = list.push(button(text(tr!(label))).on_press(Message::ChooseTemplate(template)));
+        let chosen = current == template;
+        list = list.push(
+            button(text(tr!(label)))
+                .style(if chosen {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .width(Fill)
+                .on_press(Message::ChooseTemplate(template)),
+        );
     }
-    list.push(
-        button(text(tr!("btn-cancel")))
-            .style(button::secondary)
-            .on_press(Message::CancelCreate),
-    )
-    .into()
+    list.into()
 }
 
 fn item_detail<'a>(
@@ -1265,6 +1303,78 @@ mod tests {
         assert!(!view.has_unsaved(&state, 2));
         view.update(&mut state, Message::Activate(1));
         assert_eq!(view.active, Some(1));
+    }
+
+    #[test]
+    fn creating_an_item_waits_for_the_dialog_to_be_confirmed() {
+        let mut state = state_with(vec![]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::StartCreate);
+        assert!(state.show_template_modal);
+
+        // Picking a template only records the choice; the picker must not open
+        // until the dialog is confirmed.
+        view.update(
+            &mut state,
+            Message::ChooseTemplate(ItemTemplate::NormalWeapon),
+        );
+        assert!(state.show_template_modal);
+        assert!(!state.select_window_open);
+
+        view.update(&mut state, Message::ConfirmTemplate);
+        assert!(!state.show_template_modal);
+        assert!(state.select_window_open);
+    }
+
+    #[test]
+    fn cancelling_the_create_dialog_opens_nothing() {
+        let mut state = state_with(vec![]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::StartCreate);
+        view.update(&mut state, Message::CancelCreate);
+        assert!(!state.show_template_modal);
+        assert!(!state.select_window_open);
+    }
+
+    #[test]
+    fn a_read_only_inventory_never_opens_a_dialog() {
+        let mut state = state_with(vec![item(1, 1)]);
+        // Simulate a partial load, which is what blocks editing.
+        state.set_inventory_snapshot_for_tests(String::new());
+        state.block_writes_for_tests();
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::StartCreate);
+        assert!(!state.show_template_modal);
+    }
+
+    #[test]
+    fn deposit_and_withdraw_are_not_dialog_actions() {
+        // Storage transfers can be reversed from the same screen, so they run
+        // immediately instead of stopping for a confirmation.
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        assert_eq!(view.active, Some(1));
+        assert_eq!(view.closing, None);
+    }
+
+    #[test]
+    fn dialogs_replace_the_inline_content_only_while_open() {
+        // Guards the layering rule: a dialog must be the only thing the user
+        // can interact with, and it must disappear once resolved.
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::StartCreate);
+        assert!(state.show_template_modal);
+
+        view.update(&mut state, Message::CancelCreate);
+        assert!(!state.show_template_modal);
+
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::AskDelete(1));
+        assert_eq!(state.delete_confirm_item_id, Some(1));
+        view.update(&mut state, Message::DismissDelete);
+        assert_eq!(state.delete_confirm_item_id, None);
     }
 
     #[test]
