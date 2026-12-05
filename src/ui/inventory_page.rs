@@ -341,12 +341,38 @@ impl InventoryView {
         let entries = page_slice(&all, page)
             .iter()
             .map(|&(index, (id, name, color))| {
-                let name = match color.as_deref().and_then(parse_color) {
+                let tint = color
+                    .as_deref()
+                    .and_then(parse_color)
+                    .map(readable_rarity_text);
+                let name = match tint {
                     Some(color) => text(name).color(color),
                     None => text(name),
                 };
+                // Keep the rarity tint on the text, but give the row a dark
+                // surface: these colours were chosen for CS:GO's dark panels,
+                // and on the default light row they fall below readable
+                // contrast.
                 button(row![text(id).width(105), name].spacing(12))
-                    .style(button::secondary)
+                    .style(|_theme, status| {
+                        let hovered =
+                            matches!(status, button::Status::Hovered | button::Status::Pressed);
+                        button::Style {
+                            background: Some(Background::Color(if hovered {
+                                Color::from_rgb8(48, 52, 60)
+                            } else {
+                                Color::from_rgb8(ROW_SURFACE[0], ROW_SURFACE[1], ROW_SURFACE[2])
+                            })),
+                            text_color: Color::from_rgb8(226, 230, 238),
+                            border: Border {
+                                color: Color::from_rgba(1.0, 1.0, 1.0, 0.07),
+                                width: 1.0,
+                                radius: 3.0.into(),
+                            },
+                            shadow: iced::Shadow::default(),
+                            snap: true,
+                        }
+                    })
                     .on_press(Message::Pick(index))
                     .width(Fill)
                     .into()
@@ -1096,6 +1122,56 @@ fn parse_color(color: &str) -> Option<iced::Color> {
     ))
 }
 
+/// The picker rows and item cards sit on a dark surface.
+const ROW_SURFACE: [u8; 3] = [38, 41, 48];
+
+fn relative_luminance(color: [u8; 3]) -> f32 {
+    let channel = |value: u8| {
+        let value = f32::from(value) / 255.0;
+        if value <= 0.03928 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2])
+}
+
+fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    let (high, low) = if a > b { (a, b) } else { (b, a) };
+    (high + 0.05) / (low + 0.05)
+}
+
+/// Keeps a rarity's hue but lifts it toward white until it clears WCAG AA
+/// against the row surface.
+///
+/// The CS:GO palette was picked for its own dark panels; several rarities
+/// (MilSpec blue, Restricted purple) fall to roughly 3:1 there, which is not
+/// readable as small text. Mixing with white preserves the colour that
+/// distinguishes rarities while making the label legible.
+fn readable_rarity_text(color: iced::Color) -> iced::Color {
+    let base = [
+        (color.r * 255.0).round() as u8,
+        (color.g * 255.0).round() as u8,
+        (color.b * 255.0).round() as u8,
+    ];
+    if contrast_ratio(base, ROW_SURFACE) >= 4.5 {
+        return color;
+    }
+    for step in 1..=20 {
+        let amount = f32::from(step as u8) / 20.0;
+        let lifted = [0, 1, 2].map(|index| {
+            let value = f32::from(base[index]);
+            (value + (255.0 - value) * amount).round() as u8
+        });
+        if contrast_ratio(lifted, ROW_SURFACE) >= 4.5 {
+            return iced::Color::from_rgb8(lifted[0], lifted[1], lifted[2]);
+        }
+    }
+    iced::Color::WHITE
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1189,6 +1265,41 @@ mod tests {
         assert!(!view.has_unsaved(&state, 2));
         view.update(&mut state, Message::Activate(1));
         assert_eq!(view.active, Some(1));
+    }
+
+    #[test]
+    fn every_rarity_colour_is_readable_on_the_row_surface() {
+        // The CS:GO palette itself fails AA for several rarities, so the
+        // readable-colour helper has to lift each one above 4.5:1.
+        for rarity in [
+            Rarity::Consumer,
+            Rarity::Industrial,
+            Rarity::MilSpec,
+            Rarity::Restricted,
+            Rarity::Classified,
+            Rarity::Covert,
+            Rarity::Contraband,
+        ] {
+            let color = rarity.color().expect("rarity has a colour");
+            let lifted = readable_rarity_text(color);
+            let rgb = [
+                (lifted.r * 255.0).round() as u8,
+                (lifted.g * 255.0).round() as u8,
+                (lifted.b * 255.0).round() as u8,
+            ];
+            let ratio = contrast_ratio(rgb, ROW_SURFACE);
+            assert!(
+                ratio >= 4.5,
+                "{rarity:?} only reaches {ratio:.2}:1 against the row surface"
+            );
+        }
+    }
+
+    #[test]
+    fn an_already_readable_colour_is_left_alone() {
+        // Consumer grey already clears AA, so it must keep its exact hue.
+        let color = Rarity::Consumer.color().unwrap();
+        assert_eq!(readable_rarity_text(color), color);
     }
 
     #[test]
