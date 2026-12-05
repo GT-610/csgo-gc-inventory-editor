@@ -134,6 +134,25 @@ impl Config {
                 .collect()
         })
     }
+
+    /// Records that the user set a root key, so saving writes it even though the
+    /// file did not have it. Without this an edit to an omitted key would be
+    /// silently dropped, because `save_against` only rewrites present keys.
+    pub fn touch(&mut self, key: &str) {
+        self.present.insert(key.to_owned());
+    }
+
+    /// Same as [`Config::touch`], for a `ranks` subkey.
+    pub fn touch_rank(&mut self, key: &str) {
+        self.present.insert("ranks".to_owned());
+        self.present_ranks.insert(key.to_owned());
+    }
+
+    /// Same as [`Config::touch`], for an `rcon` subkey.
+    pub fn touch_rcon(&mut self, key: &str) {
+        self.present.insert("rcon".to_owned());
+        self.present_rcon.insert(key.to_owned());
+    }
 }
 
 pub struct ConfigLoader;
@@ -712,6 +731,30 @@ mod tests {
         assert!(written.contains("appid_override"), "{written}");
         assert!(written.contains("\"enabled\""), "{written}");
         assert!(!written.contains("\"port\""), "{written}");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn editing_an_omitted_key_makes_it_save() {
+        // The file has no `player_level`. Editing it must add the key rather
+        // than silently dropping the user's change.
+        let content = r#"
+"appid_override" "730"
+"#;
+        let path = write_temp("csgo_gc_config_edited_omitted.txt", content);
+
+        let mut config = ConfigLoader::load(&path).expect("load");
+        assert!(!config.present.contains("player_level"));
+        config.player_level = 25;
+        config.touch("player_level");
+
+        ConfigLoader::save(&config, &path).expect("save");
+        let written = fs::read_to_string(&path).expect("read back");
+        assert!(written.contains("player_level"), "{written}");
+        assert!(written.contains("25"), "{written}");
+        // Untouched omitted keys are still absent.
+        assert!(!written.contains("player_cur_xp"), "{written}");
 
         let _ = fs::remove_file(&path);
     }

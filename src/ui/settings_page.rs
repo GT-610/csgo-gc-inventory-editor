@@ -194,6 +194,7 @@ pub fn update(state: &mut CsgoInventoryEditor, form: &mut SettingsForm, msg: Set
                 form.port_draft = match value.trim().parse::<u16>() {
                     Ok(port) if port > 0 => {
                         state.config.rcon_port = port;
+                        state.config.touch_rcon("port");
                         None
                     }
                     _ => Some(value),
@@ -208,21 +209,62 @@ pub fn update(state: &mut CsgoInventoryEditor, form: &mut SettingsForm, msg: Set
                 return;
             };
             let config = &mut state.config;
+            // Editing a key marks it present: it may have been omitted from the
+            // file, and the save path only rewrites keys that are present.
             match field {
-                NumberField::AppId => config.appid_override = value,
-                NumberField::CompetitiveRank => config.competitive_rank = value,
-                NumberField::CompetitiveWins => config.competitive_wins = value,
-                NumberField::WingmanRank => config.wingman_rank = value,
-                NumberField::WingmanWins => config.wingman_wins = value,
-                NumberField::DangerZoneRank => config.dangerzone_rank = value,
-                NumberField::DangerZoneWins => config.dangerzone_wins = value,
-                NumberField::CommendFriendly => config.cmd_friendly = value,
-                NumberField::CommendTeaching => config.cmd_teaching = value,
-                NumberField::CommendLeader => config.cmd_leader = value,
-                NumberField::PlayerLevel => config.player_level = value,
-                NumberField::PlayerXp => config.player_cur_xp = value,
+                NumberField::AppId => {
+                    config.appid_override = value;
+                    config.touch("appid_override");
+                }
+                NumberField::CompetitiveRank => {
+                    config.competitive_rank = value;
+                    config.touch_rank("competitive_rank");
+                }
+                NumberField::CompetitiveWins => {
+                    config.competitive_wins = value;
+                    config.touch_rank("competitive_wins");
+                }
+                NumberField::WingmanRank => {
+                    config.wingman_rank = value;
+                    config.touch_rank("wingman_rank");
+                }
+                NumberField::WingmanWins => {
+                    config.wingman_wins = value;
+                    config.touch_rank("wingman_wins");
+                }
+                NumberField::DangerZoneRank => {
+                    config.dangerzone_rank = value;
+                    config.touch_rank("dangerzone_rank");
+                }
+                NumberField::DangerZoneWins => {
+                    config.dangerzone_wins = value;
+                    config.touch_rank("dangerzone_wins");
+                }
+                NumberField::CommendFriendly => {
+                    config.cmd_friendly = value;
+                    config.touch("cmd_friendly");
+                }
+                NumberField::CommendTeaching => {
+                    config.cmd_teaching = value;
+                    config.touch("cmd_teaching");
+                }
+                NumberField::CommendLeader => {
+                    config.cmd_leader = value;
+                    config.touch("cmd_leader");
+                }
+                NumberField::PlayerLevel => {
+                    config.player_level = value;
+                    config.touch("player_level");
+                }
+                NumberField::PlayerXp => {
+                    config.player_cur_xp = value;
+                    config.touch("player_cur_xp");
+                }
                 NumberField::RconPort => unreachable!("handled above"),
-                NumberField::LogOutput if value <= 2 => config.log_output = value,
+                NumberField::LogOutput if value <= 2 => {
+                    config.log_output = value;
+                    config.touch("log_output");
+                }
                 NumberField::LogOutput => {}
             }
         }
@@ -230,19 +272,33 @@ pub fn update(state: &mut CsgoInventoryEditor, form: &mut SettingsForm, msg: Set
             clear_saved_confirmation(state);
             let config = &mut state.config;
             match field {
-                ToggleField::VacBanned => config.vac_banned = value,
-                ToggleField::DestroyUsedItems => config.destroy_used_items = value,
-                ToggleField::ShowGcServersOnly => config.show_csgo_gc_servers_only = value,
-                ToggleField::RconEnabled => config.rcon_enabled = value,
+                ToggleField::VacBanned => {
+                    config.vac_banned = value;
+                    config.touch("vac_banned");
+                }
+                ToggleField::DestroyUsedItems => {
+                    config.destroy_used_items = value;
+                    config.touch("destroy_used_items");
+                }
+                ToggleField::ShowGcServersOnly => {
+                    config.show_csgo_gc_servers_only = value;
+                    config.touch("show_csgo_gc_servers_only");
+                }
+                ToggleField::RconEnabled => {
+                    config.rcon_enabled = value;
+                    config.touch_rcon("enabled");
+                }
             }
         }
         SettingsMessage::BindAddress(value) if config_editable(state) => {
             clear_saved_confirmation(state);
             state.config.rcon_bind_address = value;
+            state.config.touch_rcon("bind_address");
         }
         SettingsMessage::Password(value) if config_editable(state) => {
             clear_saved_confirmation(state);
             state.config.rcon_password = value.0;
+            state.config.touch_rcon("password");
         }
         _ => {}
     }
