@@ -7,10 +7,12 @@ Two distinct identifiers per item:
 1. **`id` (u64)** - Unique item identifier (root key from VDF)
    - **Never reused** after items are consumed
    - Must be unique across all items
-   - When creating: `Inventory::next_item_id()` (`max(existing_ids) + 1`)
+   - When creating: `Inventory::try_next_item_id()` (`max(existing_ids) + 1`).
+     If it returns `None`, the editor cannot allocate another ID.
    - `inventory.txt` keys are the **high 32 bits** of csgo_gc's 64-bit item id
-     (`Inventory::HighItemId`); csgo_gc rebuilds the low half from the account id
-     and reads a key as `uint32_t`, so ids stay inside the 32-bit range.
+     (`Inventory::HighItemId`); csgo_gc rebuilds the low half from the account id.
+     Valid keys are `1..=0xEFFFFFFF`: zero requests allocation and the fork
+     reserves full IDs with a top nibble of `0xF` for default items.
 
 2. **`inventory` (u64)** - Inventory position/status field
    - **Bit 30 = 1** (`0x40000000`): Unacknowledged item (new, needs player ack).
@@ -41,8 +43,10 @@ Saving must never drop what it does not understand.
 - **Do not invent `rarity_weights`.** `Config::rarity_weights` is `None` when the
   file has none, so csgo_gc's own defaults stay implicit.
 - **A malformed item must not abort the load.** Use
-  `InventoryLoader::load_from_game_dir_with_warnings()` and surface the warnings;
-  saving after a partial load drops the skipped entries.
+  `InventoryLoader::parse_from_str_with_warnings()` and surface the warnings.
+  Do not save when any entries were skipped or could not be represented.
+- **Save against the loaded snapshot.** Use `save_if_unchanged()` to stage a
+  sibling file and replace only when the destination still matches the snapshot.
 - **Custom names live in attribute 111** (`ATTRIBUTE_CUSTOM_NAME`). csgo_gc no
   longer writes the `custom_name` field; it only reads it as a migration fallback.
   `Item::resolved_custom_name()` applies the same precedence.
@@ -60,13 +64,13 @@ After code changes:
 
 - **Always use `item.id`** for unique identification (detail windows, edit states, save/delete, caching)
 - **Never use `item.inventory`** as identifier - it's position/status, not identity
-- **Creating new items**: `id` from `next_item_id()`, `inventory` from `INVENTORY_UNACKNOWLEDGED_INVALID`
+- **Creating new items**: `id` from `try_next_item_id()`, `inventory` from `INVENTORY_UNACKNOWLEDGED_INVALID`
 - **Never run `cargo clean`** - deletes required external files (`csgo`, `csgo_gc`)
 - **Always use latest library versions**, follow Rust 2024 Edition
 
 ## File Structure
 
 - `src/inventory/` - Data models and parsing
-- `src/ui/` - UI components
+- `src/ui/` - iced views and message handlers
 - `src/app.rs` - Main application state/logic
-- `src/main.rs` - Entry point and event handling
+- `src/main.rs` - Desktop entry point

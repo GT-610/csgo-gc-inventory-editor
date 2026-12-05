@@ -1,7 +1,9 @@
+use crate::core::atomic_write::{atomic_write_checked, read_existing};
 use crate::inventory::vdf::{VdfParser, VdfValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
+use std::str::FromStr;
 
 /// Root keys `Config` models. Everything else is preserved in `Config::passthrough`.
 const MODELLED_CONFIG_KEYS: &[&str] = &[
@@ -19,6 +21,16 @@ const MODELLED_CONFIG_KEYS: &[&str] = &[
     "rcon",
     "log_output",
 ];
+
+const RANK_KEYS: &[&str] = &[
+    "competitive_rank",
+    "competitive_wins",
+    "wingman_rank",
+    "wingman_wins",
+    "dangerzone_rank",
+    "dangerzone_wins",
+];
+const RCON_KEYS: &[&str] = &["enabled", "bind_address", "port", "password"];
 
 /// Rarity weights csgo_gc falls back to when `rarity_weights` is absent
 /// (`GCConfig::m_rarityWeights` in config.h).
@@ -119,101 +131,116 @@ impl ConfigLoader {
         let content =
             fs::read_to_string(path).map_err(|e| format!("Failed to read config file: {}", e))?;
 
-        let vdf = VdfParser::parse(&content)
-            .map_err(|e| format!("Failed to parse config file: {}", e))?;
+        Self::parse(&content).map_err(|e| format!("Failed to parse config file: {e}"))
+    }
 
-        let mut config = Config {
-            loaded_from_file: true,
-            ..Config::default()
+    pub(crate) fn parse(content: &str) -> Result<Config, String> {
+        let (mut vdf, warnings) = VdfParser::parse_gc(content).map_err(|e| e.to_string())?;
+        if !warnings.is_empty() {
+            return Err(warnings.join("; "));
+        }
+
+        let root = ConfigSection {
+            values: &vdf,
+            prefix: "",
         };
+        let mut config = Config::default();
+        config.appid_override = root.number("appid_override", config.appid_override)?;
+        config.vac_banned = root.boolean("vac_banned", config.vac_banned)?;
+        config.cmd_friendly = root.number("cmd_friendly", config.cmd_friendly)?;
+        config.cmd_teaching = root.number("cmd_teaching", config.cmd_teaching)?;
+        config.cmd_leader = root.number("cmd_leader", config.cmd_leader)?;
+        config.player_level = root.number("player_level", config.player_level)?;
+        config.player_cur_xp = root.number("player_cur_xp", config.player_cur_xp)?;
+        config.destroy_used_items =
+            root.boolean("destroy_used_items", config.destroy_used_items)?;
+        config.show_csgo_gc_servers_only = root.boolean(
+            "show_csgo_gc_servers_only",
+            config.show_csgo_gc_servers_only,
+        )?;
+        config.log_output = root.number("log_output", config.log_output)?;
 
-        if let Some(VdfValue::String(s)) = vdf.get("appid_override") {
-            config.appid_override = s.parse().unwrap_or(config.appid_override);
+        if let Some(ranks) = root.subsection("ranks")? {
+            config.competitive_rank = ranks.number("competitive_rank", config.competitive_rank)?;
+            config.competitive_wins = ranks.number("competitive_wins", config.competitive_wins)?;
+            config.wingman_rank = ranks.number("wingman_rank", config.wingman_rank)?;
+            config.wingman_wins = ranks.number("wingman_wins", config.wingman_wins)?;
+            config.dangerzone_rank = ranks.number("dangerzone_rank", config.dangerzone_rank)?;
+            config.dangerzone_wins = ranks.number("dangerzone_wins", config.dangerzone_wins)?;
         }
-        if let Some(VdfValue::Object(ranks)) = vdf.get("ranks") {
-            if let Some(VdfValue::String(s)) = ranks.get("competitive_rank") {
-                config.competitive_rank = s.parse().unwrap_or(config.competitive_rank);
-            }
-            if let Some(VdfValue::String(s)) = ranks.get("competitive_wins") {
-                config.competitive_wins = s.parse().unwrap_or(config.competitive_wins);
-            }
-            if let Some(VdfValue::String(s)) = ranks.get("wingman_rank") {
-                config.wingman_rank = s.parse().unwrap_or(config.wingman_rank);
-            }
-            if let Some(VdfValue::String(s)) = ranks.get("wingman_wins") {
-                config.wingman_wins = s.parse().unwrap_or(config.wingman_wins);
-            }
-            if let Some(VdfValue::String(s)) = ranks.get("dangerzone_rank") {
-                config.dangerzone_rank = s.parse().unwrap_or(config.dangerzone_rank);
-            }
-            if let Some(VdfValue::String(s)) = ranks.get("dangerzone_wins") {
-                config.dangerzone_wins = s.parse().unwrap_or(config.dangerzone_wins);
-            }
+        if let Some(rcon) = root.subsection("rcon")? {
+            config.rcon_enabled = rcon.boolean("enabled", config.rcon_enabled)?;
+            config.rcon_bind_address = rcon
+                .string("bind_address")?
+                .unwrap_or(&config.rcon_bind_address)
+                .to_owned();
+            config.rcon_port = rcon.number("port", config.rcon_port)?;
+            config.rcon_password = rcon
+                .string("password")?
+                .unwrap_or(&config.rcon_password)
+                .to_owned();
         }
-
-        if let Some(VdfValue::String(s)) = vdf.get("vac_banned") {
-            config.vac_banned = s == "1";
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("cmd_friendly") {
-            config.cmd_friendly = s.parse().unwrap_or(config.cmd_friendly);
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("cmd_teaching") {
-            config.cmd_teaching = s.parse().unwrap_or(config.cmd_teaching);
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("cmd_leader") {
-            config.cmd_leader = s.parse().unwrap_or(config.cmd_leader);
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("player_level") {
-            config.player_level = s.parse().unwrap_or(config.player_level);
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("player_cur_xp") {
-            config.player_cur_xp = s.parse().unwrap_or(config.player_cur_xp);
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("destroy_used_items") {
-            config.destroy_used_items = s == "1";
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("show_csgo_gc_servers_only") {
-            config.show_csgo_gc_servers_only = s == "1";
-        }
-        if let Some(VdfValue::Object(rcon)) = vdf.get("rcon") {
-            if let Some(VdfValue::String(s)) = rcon.get("enabled") {
-                config.rcon_enabled = s == "1";
-            }
-            if let Some(VdfValue::String(s)) = rcon.get("bind_address") {
-                config.rcon_bind_address = s.clone();
-            }
-            if let Some(VdfValue::String(s)) = rcon.get("port") {
-                config.rcon_port = s.parse().unwrap_or(config.rcon_port);
-            }
-            if let Some(VdfValue::String(s)) = rcon.get("password") {
-                config.rcon_password = s.clone();
-            }
-        }
-        if let Some(VdfValue::String(s)) = vdf.get("log_output") {
-            config.log_output = s.parse().unwrap_or(config.log_output);
-        }
-        if let Some(VdfValue::Object(weights)) = vdf.get("rarity_weights") {
+        if let Some(weights) = root.subsection("rarity_weights")? {
             let mut parsed = BTreeMap::new();
-            for (key, value) in weights {
-                if let (Ok(rarity), Some(weight)) = (key.parse::<u32>(), value.as_string()) {
-                    parsed.insert(rarity, weight.to_string());
+            for key in weights.values.keys() {
+                let rarity = key
+                    .parse::<u32>()
+                    .map_err(|_| format!("Invalid rarity_weights key '{key}'"))?;
+                let weight = weights.string(key)?.expect("key exists");
+                if !weight.parse::<f32>().is_ok_and(f32::is_finite) {
+                    return Err(format!("Invalid value for 'rarity_weights.{key}'"));
+                }
+                if parsed.insert(rarity, weight.to_string()).is_some() {
+                    return Err(format!("'rarity_weights.{key}' aliases an existing weight"));
                 }
             }
-            if !parsed.is_empty() {
-                config.rarity_weights = Some(parsed);
-            }
+            config.rarity_weights = Some(parsed);
         }
 
-        config.passthrough = vdf
-            .iter()
-            .filter(|(key, _)| !MODELLED_CONFIG_KEYS.contains(&key.as_str()))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-
+        for (section, known) in [("ranks", RANK_KEYS), ("rcon", RCON_KEYS)] {
+            if let Some(VdfValue::Object(values)) = vdf.remove(section) {
+                let extra: HashMap<_, _> = values
+                    .into_iter()
+                    .filter(|(key, _)| !known.contains(&key.as_str()))
+                    .collect();
+                if !extra.is_empty() {
+                    config
+                        .passthrough
+                        .insert(section.to_owned(), VdfValue::Object(extra));
+                }
+            }
+        }
+        config.passthrough.extend(
+            vdf.into_iter()
+                .filter(|(key, _)| !MODELLED_CONFIG_KEYS.contains(&key.as_str())),
+        );
+        config.loaded_from_file = true;
         Ok(config)
     }
 
     pub fn save(config: &Config, path: &Path) -> Result<(), String> {
+        let existing = read_existing(path)
+            .map_err(|error| format!("Failed to read existing config file: {error}"))?;
+        if let Some(existing) = existing.as_deref() {
+            Self::parse(existing).map_err(|e| format!("Refusing to replace config.txt: {e}"))?;
+        }
+        Self::save_against(config, path, existing.as_deref()).map(|_| ())
+    }
+
+    /// Saves against a snapshot that the caller parsed successfully.
+    pub fn save_if_unchanged(
+        config: &Config,
+        path: &Path,
+        expected: &str,
+    ) -> Result<String, String> {
+        Self::save_against(config, path, Some(expected))
+    }
+
+    fn save_against(
+        config: &Config,
+        path: &Path,
+        expected: Option<&str>,
+    ) -> Result<String, String> {
         if !config.loaded_from_file {
             return Err(
                 "Refusing to write config.txt: no configuration was read from disk, so saving \
@@ -222,7 +249,7 @@ impl ConfigLoader {
             );
         }
 
-        let mut ranks = BTreeMap::new();
+        let mut ranks = preserved_section(config, "ranks");
         ranks.insert(
             "competitive_rank".to_string(),
             VdfValue::String(config.competitive_rank.to_string()),
@@ -305,7 +332,7 @@ impl ConfigLoader {
             );
         }
 
-        let mut rcon = BTreeMap::new();
+        let mut rcon = preserved_section(config, "rcon");
         rcon.insert(
             "enabled".to_string(),
             VdfValue::String(bool_str(config.rcon_enabled)),
@@ -331,12 +358,82 @@ impl ConfigLoader {
             VdfValue::String(config.log_output.to_string()),
         );
 
-        let content = VdfParser::to_string(&VdfValue::Object(root.into_iter().collect()));
-
-        fs::write(path, content).map_err(|e| format!("Failed to write config file: {}", e))?;
-
-        Ok(())
+        let content = VdfParser::to_gc_string(&VdfValue::Object(root.into_iter().collect()))
+            .map_err(|e| format!("Failed to serialize config file: {e}"))?;
+        Self::parse(&content).map_err(|e| format!("Failed to serialize config file: {e}"))?;
+        atomic_write_checked(path, content.as_bytes(), expected)
+            .map_err(|e| format!("Failed to write config file: {e}"))?;
+        Ok(content)
     }
+}
+
+struct ConfigSection<'a> {
+    values: &'a HashMap<String, VdfValue>,
+    prefix: &'static str,
+}
+
+impl<'a> ConfigSection<'a> {
+    fn subsection(&self, key: &'static str) -> Result<Option<Self>, String> {
+        self.values
+            .get(key)
+            .map(|value| {
+                let values = value
+                    .as_object()
+                    .ok_or_else(|| format!("'{key}' must be an object"))?;
+                Ok(Self {
+                    values,
+                    prefix: key,
+                })
+            })
+            .transpose()
+    }
+
+    fn key_path(&self, key: &str) -> String {
+        if self.prefix.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{}.{key}", self.prefix)
+        }
+    }
+
+    fn string(&self, key: &str) -> Result<Option<&'a str>, String> {
+        self.values
+            .get(key)
+            .map(|value| {
+                value
+                    .as_string()
+                    .ok_or_else(|| format!("'{}' must be a string", self.key_path(key)))
+            })
+            .transpose()
+    }
+
+    fn number<T: FromStr>(&self, key: &str, fallback: T) -> Result<T, String> {
+        match self.string(key)? {
+            Some(value) => value
+                .parse()
+                .map_err(|_| format!("Invalid number for '{}'", self.key_path(key))),
+            None => Ok(fallback),
+        }
+    }
+
+    fn boolean(&self, key: &str, fallback: bool) -> Result<bool, String> {
+        // GC uses FromString<int> and treats all nonzero integers as true.
+        Ok(self.number::<i32>(key, i32::from(fallback))? != 0)
+    }
+}
+
+fn preserved_section(config: &Config, key: &str) -> BTreeMap<String, VdfValue> {
+    config
+        .passthrough
+        .get(key)
+        .and_then(VdfValue::as_object)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn bool_str(value: bool) -> String {
@@ -511,6 +608,62 @@ mod tests {
         let error = ConfigLoader::save(&Config::default(), &path).expect_err("must refuse");
         assert!(error.contains("Refusing to write"));
         assert!(!path.exists(), "nothing may be written");
+    }
+
+    #[test]
+    fn malformed_modeled_values_are_not_replaced_by_defaults() {
+        use crate::core::atomic_write::test_support::TestDir;
+        let dir = TestDir::new();
+        let path = dir.path().join("config.txt");
+        let loaded = ConfigLoader::parse(FULL_CONFIG).unwrap();
+
+        for (original, key) in [
+            (r#""appid_override" "invalid""#, "appid_override"),
+            (
+                r#""ranks" { "competitive_rank" {} }"#,
+                "ranks.competitive_rank",
+            ),
+            (r#""rcon" { "port" "65536" }"#, "rcon.port"),
+            (r#""rarity_weights" { "2" "NaN" }"#, "rarity_weights.2"),
+            (r#""rarity_weights" { "1" "4" "01" "3" }"#, "aliases"),
+            (r#""vac_banned" "true""#, "vac_banned"),
+            (r#""log_output" "1" "log_output" "2""#, "Duplicate VDF key"),
+        ] {
+            fs::write(&path, original).unwrap();
+            assert!(ConfigLoader::load(&path).unwrap_err().contains(key));
+            let error = ConfigLoader::save(&loaded, &path).unwrap_err();
+            assert!(error.contains(key), "unexpected error: {error}");
+            assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+        }
+    }
+
+    #[test]
+    fn config_preserves_empty_rarity_weights_literal_backslashes_and_nested_extras() {
+        use crate::core::atomic_write::test_support::TestDir;
+        let dir = TestDir::new();
+        let path = dir.path().join("config.txt");
+        let original = r#"
+// Documented example configs use comments.
+"item_schema_path" "C:\new\csgo\items_game.txt" // Test inline comment too.
+"ranks" { "competitive_rank" "5" "future_rank" "11" }
+"rcon" { "password" "local\steam" "future_flag" { "enabled" "1" } }
+"rarity_weights" {}
+"#;
+        fs::write(&path, original).unwrap();
+        let mut config = ConfigLoader::load(&path).unwrap();
+        assert_eq!(config.rcon_password, r"local\steam");
+        assert_eq!(config.rarity_weights, Some(BTreeMap::new()));
+        assert_eq!(
+            config.passthrough["item_schema_path"].as_string(),
+            Some(r"C:\new\csgo\items_game.txt")
+        );
+        config.competitive_rank = 6;
+        ConfigLoader::save(&config, &path).unwrap();
+        let loaded = ConfigLoader::load(&path).unwrap();
+        assert_eq!(loaded.passthrough, config.passthrough);
+        assert_eq!(loaded.rcon_password, config.rcon_password);
+        assert_eq!(loaded.rarity_weights, config.rarity_weights);
+        assert_eq!(loaded.competitive_rank, 6);
     }
 
     #[test]

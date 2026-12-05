@@ -8,6 +8,7 @@ const SERVERDATA_AUTH_RESPONSE: i32 = 2;
 const SERVERDATA_AUTH: i32 = 3;
 const MIN_PACKET_SIZE: i32 = 10;
 const MAX_PACKET_SIZE: i32 = 4096;
+pub(super) const MAX_BODY_SIZE: usize = (MAX_PACKET_SIZE - MIN_PACKET_SIZE) as usize;
 
 #[derive(Debug)]
 struct RconPacket {

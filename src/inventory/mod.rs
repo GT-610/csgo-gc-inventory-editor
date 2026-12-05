@@ -5,6 +5,7 @@ pub mod language_file;
 pub mod loader;
 pub mod models;
 pub mod parser;
+pub mod storage;
 pub mod vdf;
 
 pub use item_attribute::{

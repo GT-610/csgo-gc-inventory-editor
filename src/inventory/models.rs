@@ -15,6 +15,9 @@ pub const INVENTORY_UNACKNOWLEDGED_INVALID: u64 = INVENTORY_UNACKNOWLEDGED_MASK;
 /// fallback and is no longer written back by csgo_gc.
 pub const ATTRIBUTE_CUSTOM_NAME: u32 = 111;
 
+/// Highest file key whose composed ID is outside csgo_gc's default-item mask.
+pub const MAX_OFFLINE_ITEM_ID: u64 = 0xEFFF_FFFF;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
     pub id: u64,
@@ -81,15 +84,12 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    /// Next item id: `max(existing) + 1`.
-    ///
-    /// `inventory.txt` keys are the high 32 bits of the 64-bit item id
-    /// (`Inventory::HighItemId`); csgo_gc rebuilds the low half from the
-    /// account id, and reads a key as `uint32_t`. Ids are therefore kept inside
-    /// the 32-bit range the file format can express.
-    pub fn next_item_id(&self) -> u64 {
+    /// Next unused increasing VDF item key, or `None` when the range is exhausted.
+    pub fn try_next_item_id(&self) -> Option<u64> {
         let highest = self.items.iter().map(|item| item.id).max().unwrap_or(0);
-        highest.saturating_add(1).min(u32::MAX as u64)
+        highest
+            .checked_add(1)
+            .filter(|&id| id <= MAX_OFFLINE_ITEM_ID)
     }
 
     /// Next `inventory` value for an acknowledged item. Only acknowledged
@@ -158,21 +158,20 @@ mod tests {
     }
 
     #[test]
-    fn next_item_id_stays_within_the_32_bit_key_range() {
+    fn checked_item_id_stops_at_the_fork_reserved_range() {
         let inventory = Inventory {
             items: vec![item(41, 1), item(7, 2)],
             ..Inventory::default()
         };
-        assert_eq!(inventory.next_item_id(), 42);
-
-        let saturated = Inventory {
-            items: vec![item(u32::MAX as u64, 1)],
-            ..Inventory::default()
-        };
-        // The file key is a uint32_t in csgo_gc, so it cannot grow past this.
-        assert_eq!(saturated.next_item_id(), u32::MAX as u64);
-
-        assert_eq!(Inventory::default().next_item_id(), 1);
+        assert_eq!(inventory.try_next_item_id(), Some(42));
+        let mut inventory = Inventory::default();
+        assert_eq!(inventory.try_next_item_id(), Some(1));
+        inventory.items.push(item(MAX_OFFLINE_ITEM_ID - 1, 1));
+        assert_eq!(inventory.try_next_item_id(), Some(MAX_OFFLINE_ITEM_ID));
+        inventory.items.push(item(MAX_OFFLINE_ITEM_ID, 1));
+        assert_eq!(inventory.try_next_item_id(), None);
+        inventory.items.push(item(u64::MAX, 1));
+        assert_eq!(inventory.try_next_item_id(), None);
     }
 
     #[test]

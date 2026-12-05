@@ -1,6 +1,7 @@
-use crate::inventory::models::{DefaultEquip, Inventory, Item};
-use crate::inventory::vdf::{VdfParser, VdfValue, get_string_from_obj};
-use std::collections::{BTreeMap, HashMap};
+use crate::inventory::models::{DefaultEquip, Inventory, Item, MAX_OFFLINE_ITEM_ID};
+use crate::inventory::vdf::{VdfParser, VdfValue};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Error, ErrorKind};
 
 pub trait InventoryParser: Send + Sync {
     fn parse(&self, content: &str) -> Result<Inventory, Box<dyn std::error::Error + Send + Sync>>;
@@ -52,8 +53,8 @@ impl VdfInventoryParser {
         &self,
         content: &str,
     ) -> Result<(Inventory, ParseWarnings), Box<dyn std::error::Error + Send + Sync>> {
-        let vdf = VdfParser::parse(content)?;
-        let mut warnings = ParseWarnings::default();
+        let (vdf, messages) = VdfParser::parse_gc(content)?;
+        let mut warnings = ParseWarnings { messages };
 
         let items_obj = match vdf.get("items") {
             Some(VdfValue::Object(items)) => Some(items),
@@ -66,9 +67,19 @@ impl VdfInventoryParser {
             None => None,
         };
 
-        let default_equips_obj = vdf.get("default_equips").and_then(|v| v.as_object());
+        let default_equips_obj = match vdf.get("default_equips") {
+            Some(VdfValue::Object(equips)) => Some(equips),
+            Some(_) => {
+                warnings
+                    .messages
+                    .push("'default_equips' section must be an object".into());
+                None
+            }
+            None => None,
+        };
 
         let mut items = Vec::new();
+        let mut item_ids = HashSet::new();
 
         if let Some(items_obj) = items_obj {
             // Sorted so that duplicate-id warnings and item order do not depend
@@ -98,6 +109,18 @@ impl VdfInventoryParser {
                         .push(format!("Item key '{key}' is not a number; skipped"));
                     continue;
                 };
+                if !(1..=MAX_OFFLINE_ITEM_ID).contains(&id) {
+                    warnings.messages.push(format!(
+                        "Item key '{key}' is outside the GC's valid range; skipped"
+                    ));
+                    continue;
+                }
+                if !item_ids.insert(id) {
+                    warnings
+                        .messages
+                        .push(format!("Item key '{key}' aliases ID {id}; skipped"));
+                    continue;
+                }
                 match parse_item(id, item_obj) {
                     Ok(item) => items.push(item),
                     Err(e) => warnings
@@ -123,9 +146,23 @@ impl VdfInventoryParser {
                     ));
                     continue;
                 };
+                if default_equips.contains_key(&class_id) {
+                    warnings.messages.push(format!(
+                        "default_equips key '{key}' aliases an existing definition; skipped"
+                    ));
+                    continue;
+                }
+                if equip_obj
+                    .keys()
+                    .any(|key| key != "class_id" && key != "slot_id")
+                {
+                    warnings.messages.push(format!(
+                        "default_equips entry '{key}' has fields the editor cannot save safely"
+                    ));
+                }
                 match (
-                    get_u32(equip_obj, "class_id"),
-                    get_u32(equip_obj, "slot_id"),
+                    get_number(equip_obj, "class_id"),
+                    get_number(equip_obj, "slot_id"),
                 ) {
                     (Ok(class_id_value), Ok(slot_id)) => {
                         default_equips.insert(
@@ -158,7 +195,13 @@ impl VdfInventoryParser {
 
 impl InventoryParser for VdfInventoryParser {
     fn parse(&self, content: &str) -> Result<Inventory, Box<dyn std::error::Error + Send + Sync>> {
-        let (inventory, _warnings) = self.parse_with_warnings(content)?;
+        let (inventory, warnings) = self.parse_with_warnings(content)?;
+        if !warnings.is_empty() {
+            return Err(Box::new(Error::new(
+                ErrorKind::InvalidData,
+                warnings.messages.join("; "),
+            )));
+        }
         Ok(inventory)
     }
 
@@ -168,9 +211,28 @@ impl InventoryParser for VdfInventoryParser {
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         let mut items_obj = BTreeMap::new();
 
-        for item in inventory.items.iter() {
+        for item in &inventory.items {
+            if !(1..=MAX_OFFLINE_ITEM_ID).contains(&item.id) {
+                return Err(invalid_data(format!(
+                    "Item ID {} is outside the GC's valid range",
+                    item.id
+                ))
+                .into());
+            }
+            if u32::try_from(item.inventory).is_err() {
+                return Err(invalid_data(format!(
+                    "Item {} has an out-of-range inventory position",
+                    item.id
+                ))
+                .into());
+            }
             let key = item.id.to_string();
-            items_obj.insert(key, VdfValue::Object(serialize_item(item)));
+            if items_obj
+                .insert(key, VdfValue::Object(serialize_item(item)))
+                .is_some()
+            {
+                return Err(invalid_data(format!("Duplicate item ID {}", item.id)).into());
+            }
         }
 
         let mut default_equips_obj = BTreeMap::new();
@@ -211,10 +273,9 @@ impl InventoryParser for VdfInventoryParser {
             vdf.remove("default_equips");
         }
 
-        let mut result = VdfParser::to_string(&VdfValue::Object(vdf.into_iter().collect()));
-        result = result.replace("\r\n", "\n");
-
-        Ok(result)
+        Ok(VdfParser::to_gc_string(&VdfValue::Object(
+            vdf.into_iter().collect(),
+        ))?)
     }
 }
 
@@ -234,51 +295,61 @@ fn parse_item(
     id: u64,
     obj: &HashMap<String, VdfValue>,
 ) -> Result<Item, Box<dyn std::error::Error + Send + Sync>> {
-    let mut item = Item {
+    Ok(Item {
         id,
-        inventory: get_u64(obj, "inventory")?,
-        def_index: get_u32(obj, "def_index")?,
-        level: get_u32(obj, "level")?,
-        quality: get_u32(obj, "quality")?,
-        flags: get_u32(obj, "flags")?,
-        origin: get_u32(obj, "origin")?,
-        in_use: get_u32(obj, "in_use")?,
-        rarity: get_u32(obj, "rarity")?,
-        custom_name: get_string_from_obj(obj, "custom_name"),
-        attributes: HashMap::new(),
-        equipped_state: HashMap::new(),
+        inventory: u64::from(get_number::<u32>(obj, "inventory")?),
+        def_index: get_number(obj, "def_index")?,
+        level: get_number(obj, "level")?,
+        quality: get_number(obj, "quality")?,
+        flags: get_number(obj, "flags")?,
+        origin: get_number(obj, "origin")?,
+        in_use: get_number(obj, "in_use")?,
+        rarity: get_number(obj, "rarity")?,
+        custom_name: obj
+            .get("custom_name")
+            .map(|value| {
+                value
+                    .as_string()
+                    .map(str::to_owned)
+                    .ok_or_else(|| invalid_data("'custom_name' must be a string"))
+            })
+            .transpose()?,
+        attributes: parse_indexed_strings(obj, "attributes")?,
+        equipped_state: parse_indexed_strings(obj, "equipped_state")?,
         passthrough: collect_passthrough(obj, MODELLED_ITEM_KEYS),
+    })
+}
+
+fn parse_indexed_strings(
+    obj: &HashMap<String, VdfValue>,
+    section: &str,
+) -> Result<HashMap<u32, String>, Error> {
+    let mut parsed = HashMap::new();
+    let Some(value) = obj.get(section) else {
+        return Ok(parsed);
     };
-
-    if let Some(attrs_obj) = obj.get("attributes").and_then(|v| v.as_object()) {
-        for (key, value) in attrs_obj {
-            let id: u32 = key.parse().map_err(|_| {
-                Box::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Invalid attribute key",
-                ))
-            })?;
-            if let Some(s) = value.as_string() {
-                item.attributes.insert(id, s.to_string());
-            }
+    let entries = value
+        .as_object()
+        .ok_or_else(|| invalid_data(format!("'{section}' must be an object")))?;
+    for (key, value) in entries {
+        let id = key
+            .parse()
+            .map_err(|_| invalid_data(format!("Invalid key '{key}' in '{section}'")))?;
+        let text = value
+            .as_string()
+            .ok_or_else(|| invalid_data(format!("'{section}.{key}' must be a string")))?;
+        if section == "equipped_state" && text.parse::<u32>().is_err() {
+            return Err(invalid_data(format!(
+                "'{section}.{key}' must be an unsigned integer"
+            )));
+        }
+        if parsed.insert(id, text.to_owned()).is_some() {
+            return Err(invalid_data(format!(
+                "'{section}.{key}' aliases an existing entry"
+            )));
         }
     }
-
-    if let Some(equips_obj) = obj.get("equipped_state").and_then(|v| v.as_object()) {
-        for (key, value) in equips_obj {
-            let id: u32 = key.parse().map_err(|_| {
-                Box::new(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "Invalid equipped_state key",
-                ))
-            })?;
-            if let Some(s) = value.as_string() {
-                item.equipped_state.insert(id, s.to_string());
-            }
-        }
-    }
-
-    Ok(item)
+    Ok(parsed)
 }
 
 fn serialize_item(item: &Item) -> HashMap<String, VdfValue> {
@@ -352,48 +423,20 @@ fn serialize_item(item: &Item) -> HashMap<String, VdfValue> {
     obj.into_iter().collect()
 }
 
-fn get_u64(
-    obj: &HashMap<String, VdfValue>,
-    key: &str,
-) -> Result<u64, Box<dyn std::error::Error + Send + Sync>> {
-    let value: &str = obj.get(key).and_then(|v| v.as_string()).ok_or_else(
-        || -> Box<dyn std::error::Error + Send + Sync> {
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Missing '{}'", key),
-            ))
-        },
-    )?;
-    value
-        .parse()
-        .map_err(|_| -> Box<dyn std::error::Error + Send + Sync> {
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Invalid value for '{}'", key),
-            ))
-        })
+fn invalid_data(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidData, message.into())
 }
 
-fn get_u32(
+fn get_number<T: std::str::FromStr>(
     obj: &HashMap<String, VdfValue>,
     key: &str,
-) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
-    let value: &str = obj.get(key).and_then(|v| v.as_string()).ok_or_else(
-        || -> Box<dyn std::error::Error + Send + Sync> {
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Missing '{}'", key),
-            ))
-        },
-    )?;
-    value
+) -> Result<T, Error> {
+    obj.get(key)
+        .ok_or_else(|| invalid_data(format!("Missing '{key}'")))?
+        .as_string()
+        .ok_or_else(|| invalid_data(format!("'{key}' must be a string")))?
         .parse()
-        .map_err(|_| -> Box<dyn std::error::Error + Send + Sync> {
-            Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("Invalid value for '{}'", key),
-            ))
-        })
+        .map_err(|_| invalid_data(format!("Invalid value for '{key}'")))
 }
 
 #[cfg(test)]
@@ -839,6 +882,59 @@ mod tests {
         assert_eq!(inventory.items[0].id, 1);
         assert_eq!(warnings.messages.len(), 1);
         assert!(warnings.messages[0].contains("default"));
+    }
+
+    #[test]
+    fn malformed_nested_item_fields_are_reported() {
+        for (old, replacement, expected) in [
+            (
+                "\"attributes\"",
+                "\"attributes\" \"wrong\" \"ignored\"",
+                "attributes",
+            ),
+            ("\"6\"         \"38\"", "\"6\" {}", "attributes.6"),
+            (
+                "\"6\"         \"38\"",
+                "\"6\" \"38\" \"06\" \"39\"",
+                "aliases",
+            ),
+            (
+                "\"2\"         \"3\"",
+                "\"2\" \"bad slot\"",
+                "equipped_state.2",
+            ),
+        ] {
+            let content = FULL_INVENTORY.replacen(old, replacement, 1);
+            assert_ne!(content, FULL_INVENTORY);
+            let (inventory, warnings) = VdfInventoryParser.parse_with_warnings(&content).unwrap();
+            assert!(inventory.items.is_empty());
+            assert!(
+                warnings.messages.iter().any(|msg| msg.contains(expected)),
+                "{warnings:?}"
+            );
+            assert!(VdfInventoryParser.parse(&content).is_err());
+        }
+    }
+
+    #[test]
+    fn duplicate_and_out_of_range_item_ids_are_rejected_on_save() {
+        let mut inventory = VdfInventoryParser.parse(FULL_INVENTORY).unwrap();
+        inventory.items.push(inventory.items[0].clone());
+        assert!(
+            VdfInventoryParser
+                .serialize(&inventory)
+                .unwrap_err()
+                .to_string()
+                .contains("Duplicate item ID")
+        );
+        inventory.items[1].id = super::MAX_OFFLINE_ITEM_ID + 1;
+        assert!(
+            VdfInventoryParser
+                .serialize(&inventory)
+                .unwrap_err()
+                .to_string()
+                .contains("valid range")
+        );
     }
 
     #[test]

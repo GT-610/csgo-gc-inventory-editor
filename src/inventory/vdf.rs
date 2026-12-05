@@ -27,75 +27,94 @@ pub struct VdfParser;
 
 impl VdfParser {
     pub fn parse(content: &str) -> Result<HashMap<String, VdfValue>, VdfParseError> {
-        let content = content.strip_prefix('\u{feff}').unwrap_or(content);
-        let mut parser = VdfTokenizer::new(content);
-        parser.skip_whitespace();
-
-        if parser.consume("{") {
-            return Self::parse_object(&mut parser);
-        }
-
-        let mut obj = HashMap::new();
-
-        while parser.position < parser.content.len() {
-            let key = parser.parse_key()?;
-            parser.skip_whitespace();
-
-            if parser.consume("{") {
-                obj.insert(key, VdfValue::Object(Self::parse_object(&mut parser)?));
-            } else {
-                let value = parser.parse_string()?;
-                obj.insert(key, VdfValue::String(value));
-            }
-
-            parser.skip_whitespace();
-        }
-
-        Ok(obj)
+        Self::parse_internal(content, false).map(|(values, _)| values)
     }
 
-    fn parse_object(parser: &mut VdfTokenizer) -> Result<HashMap<String, VdfValue>, VdfParseError> {
-        let mut obj = HashMap::new();
+    /// GC saves use literal backslashes and quoted keys. Reports duplicate keys
+    /// because the editor's map cannot reproduce all occurrences on save.
+    pub(crate) fn parse_gc(
+        content: &str,
+    ) -> Result<(HashMap<String, VdfValue>, Vec<String>), VdfParseError> {
+        Self::parse_internal(content, true)
+    }
 
+    fn parse_internal(
+        content: &str,
+        gc: bool,
+    ) -> Result<(HashMap<String, VdfValue>, Vec<String>), VdfParseError> {
+        let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+        let mut parser = VdfTokenizer::new(content, gc);
+        parser.skip_whitespace();
+
+        let wrapped = !gc && parser.consume("{");
+        let values = Self::parse_object(&mut parser, wrapped, 0)?;
+        parser.skip_whitespace();
+        if parser.position != parser.content.len() {
+            return Err(VdfParseError {
+                message: "Unexpected input after root object".to_string(),
+                position: parser.position,
+            });
+        }
+        Ok((values, parser.warnings))
+    }
+
+    fn parse_object(
+        parser: &mut VdfTokenizer,
+        expect_closing_brace: bool,
+        depth: usize,
+    ) -> Result<HashMap<String, VdfValue>, VdfParseError> {
+        if depth > 128 {
+            return Err(VdfParseError {
+                message: "Object nesting exceeds the supported depth".to_string(),
+                position: parser.position,
+            });
+        }
+        let mut obj = HashMap::new();
         loop {
             parser.skip_whitespace();
-
-            if parser.peek("}") {
+            if parser.position == parser.content.len() || parser.peek("}") {
                 break;
             }
 
+            let position = parser.position;
             let key = parser.parse_key()?;
             parser.skip_whitespace();
-
-            if parser.consume("{") {
-                let new_obj = Self::parse_object(parser)?;
-                // If key already exists and both are objects, merge them
-                if let Some(VdfValue::Object(existing)) = obj.get_mut(&key) {
-                    for (k, v) in new_obj {
-                        existing.insert(k, v);
-                    }
-                } else {
-                    obj.insert(key, VdfValue::Object(new_obj));
-                }
+            let value = if parser.consume("{") {
+                VdfValue::Object(Self::parse_object(parser, true, depth + 1)?)
             } else {
-                let value = parser.parse_string()?;
-                obj.insert(key, VdfValue::String(value));
+                VdfValue::String(parser.parse_string()?)
+            };
+
+            if parser.gc && obj.contains_key(&key) {
+                parser.warnings.push(format!(
+                    "Duplicate VDF key '{key}' at byte {position}; saving could discard an entry"
+                ));
             }
-
-            parser.skip_whitespace();
+            match (obj.get_mut(&key), value) {
+                (Some(VdfValue::Object(existing)), VdfValue::Object(new))
+                    if expect_closing_brace || parser.gc =>
+                {
+                    existing.extend(new);
+                }
+                (_, value) => {
+                    obj.insert(key, value);
+                }
+            }
         }
-
-        parser.expect("}")?;
+        if expect_closing_brace {
+            parser.expect("}")?;
+        }
         Ok(obj)
     }
 
-    pub fn to_string(value: &VdfValue) -> String {
-        Self::to_string_internal(value, 0)
+    pub(crate) fn to_gc_string(value: &VdfValue) -> Result<String, VdfParseError> {
+        validate_gc_value(value, 0)?;
+        Ok(Self::to_string_internal(value, 0))
     }
 
     fn to_string_internal(value: &VdfValue, depth: usize) -> String {
         match value {
-            VdfValue::String(s) => format!("\"{}\"", Self::escape_string(s)),
+            VdfValue::String(s) => format!("\"{s}\""),
             VdfValue::Object(o) => {
                 let indent_str = "\t".repeat(depth);
                 let mut result = String::new();
@@ -208,12 +227,7 @@ impl VdfParser {
                     let val = o.get(key).unwrap();
                     match val {
                         VdfValue::String(s) => {
-                            result.push_str(&format!(
-                                "{}\"{}\"\t\t\"{}\"\n",
-                                indent_str,
-                                key,
-                                Self::escape_string(s)
-                            ));
+                            result.push_str(&format!("{}\"{}\"\t\t\"{}\"\n", indent_str, key, s));
                         }
                         VdfValue::Object(_inner) => {
                             result.push_str(&format!(
@@ -228,14 +242,6 @@ impl VdfParser {
                 result
             }
         }
-    }
-
-    fn escape_string(s: &str) -> String {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r")
-            .replace('\t', "\\t")
     }
 
     /// Orders `keys` by `order`, then alphabetically for keys `order` does not
@@ -253,6 +259,37 @@ impl VdfParser {
                 .unwrap_or(usize::MAX);
             a_idx.cmp(&b_idx).then_with(|| a.cmp(b))
         });
+    }
+}
+
+fn validate_gc_value(value: &VdfValue, depth: usize) -> Result<(), VdfParseError> {
+    if depth > 128 {
+        return Err(VdfParseError {
+            message: "Object nesting exceeds the supported depth".to_string(),
+            position: 0,
+        });
+    }
+    match value {
+        VdfValue::String(text) => validate_gc_text(text),
+        VdfValue::Object(values) => {
+            for (key, value) in values {
+                validate_gc_text(key)?;
+                validate_gc_value(value, depth + 1)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_gc_text(text: &str) -> Result<(), VdfParseError> {
+    if text.contains(['"', '\0']) {
+        Err(VdfParseError {
+            message: "GC VDF cannot store quotation marks or NUL characters in a key or value"
+                .to_string(),
+            position: 0,
+        })
+    } else {
+        Ok(())
     }
 }
 
@@ -293,20 +330,29 @@ impl std::error::Error for VdfParseError {}
 struct VdfTokenizer<'a> {
     content: &'a str,
     position: usize,
+    gc: bool,
+    warnings: Vec<String>,
 }
 
 impl<'a> VdfTokenizer<'a> {
-    fn new(content: &'a str) -> Self {
+    fn new(content: &'a str, gc: bool) -> Self {
         Self {
             content,
             position: 0,
+            gc,
+            warnings: Vec::new(),
         }
     }
 
     fn skip_whitespace(&mut self) {
-        while self.position < self.content.len() {
-            match self.content.as_bytes()[self.position] {
-                b' ' | b'\n' | b'\r' | b'\t' => self.position += 1,
+        loop {
+            match self.content.as_bytes().get(self.position) {
+                Some(b' ' | b'\n' | b'\r' | b'\t') => self.position += 1,
+                Some(b'/') if self.peek("//") => {
+                    self.position = self.content[self.position..]
+                        .find('\n')
+                        .map_or(self.content.len(), |len| self.position + len);
+                }
                 _ => break,
             }
         }
@@ -340,7 +386,7 @@ impl<'a> VdfTokenizer<'a> {
     fn parse_key(&mut self) -> Result<String, VdfParseError> {
         self.skip_whitespace();
 
-        if self.peek("\"") {
+        if self.gc || self.peek("\"") {
             self.parse_string()
         } else {
             self.parse_unquoted_key()
@@ -375,6 +421,25 @@ impl<'a> VdfTokenizer<'a> {
                 message: "Expected '\"'".to_string(),
                 position: self.position,
             });
+        }
+
+        if self.gc {
+            let start = self.position;
+            let Some(len) = self.content[start..].find('"') else {
+                return Err(VdfParseError {
+                    message: "Unterminated string".to_string(),
+                    position: start,
+                });
+            };
+            let text = &self.content[start..start + len];
+            if text.contains('\0') {
+                return Err(VdfParseError {
+                    message: "NUL in GC VDF string".to_string(),
+                    position: start,
+                });
+            }
+            self.position += len + 1;
+            return Ok(text.to_owned());
         }
 
         let mut result = String::new();
