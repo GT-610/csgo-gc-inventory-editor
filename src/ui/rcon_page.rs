@@ -491,9 +491,26 @@ fn selected_paint_label(state: &CsgoInventoryEditor) -> String {
 }
 
 fn build_manual_give_command(state: &CsgoInventoryEditor) -> Result<String, String> {
+    use crate::rcon::commands::{COUNT_MAX, is_valid_quality, is_valid_rarity};
+
     let count = state.rcon_ui.give_count;
-    if !(1..=100).contains(&count) {
-        return Err("count must be between 1 and 100".to_string());
+    if !(1..=COUNT_MAX).contains(&count) {
+        return Err(format!("count must be between 1 and {COUNT_MAX}"));
+    }
+    if !is_valid_quality(state.rcon_ui.give_quality) {
+        return Err(format!(
+            "quality {} is out of range (csgo_gc accepts 0..={})",
+            state.rcon_ui.give_quality,
+            crate::rcon::commands::QUALITY_MAX
+        ));
+    }
+    if !is_valid_rarity(state.rcon_ui.give_rarity) {
+        return Err(format!(
+            "rarity {} is out of range (csgo_gc accepts 0..={} or {})",
+            state.rcon_ui.give_rarity,
+            crate::rcon::commands::RARITY_MAX,
+            crate::rcon::commands::RARITY_UNUSUAL
+        ));
     }
 
     let mut parts = vec![
@@ -515,6 +532,7 @@ fn build_manual_give_command(state: &CsgoInventoryEditor) -> Result<String, Stri
     }
     push_optional_u32(&mut parts, "paint", &state.rcon_ui.give_paint)?;
     push_optional_u32(&mut parts, "seed", &state.rcon_ui.give_seed)?;
+    // csgo_gc parses `wear` with TryParseFloat01, so it must be within [0, 1].
     push_optional_f32(&mut parts, "wear", &state.rcon_ui.give_wear)?;
     push_optional_u32(&mut parts, "stattrak", &state.rcon_ui.give_stattrak)?;
 
@@ -541,8 +559,10 @@ fn push_optional_f32(parts: &mut Vec<String>, key: &str, value: &str) -> Result<
     let parsed = trimmed
         .parse::<f32>()
         .map_err(|_| format!("invalid parameter {}", key))?;
-    if !parsed.is_finite() {
-        return Err(format!("invalid parameter {}", key));
+    if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
+        return Err(format!(
+            "{key} must be between 0 and 1, got {parsed} (csgo_gc rejects it)"
+        ));
     }
     parts.push(format!("{}={}", key, parsed));
     Ok(())
