@@ -18,7 +18,7 @@ const ITEMS_PER_PAGE: usize = 60;
 /// Card geometry for the Panorama-style grid.
 const MIN_CARD_WIDTH: f32 = 176.0;
 const CARD_GAP: f32 = 10.0;
-const CARD_HEIGHT: f32 = 78.0;
+const CARD_HEIGHT: f32 = 66.0;
 const RARITY_STRIP: f32 = 3.0;
 
 type Message = InventoryMessage;
