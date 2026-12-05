@@ -294,3 +294,10 @@ storage-delete-blocked = Empty the Storage Unit or withdraw the item before dele
 storage-def-blocked = Withdraw a stored item before changing its definition. Create a new item to change to or from a Storage Unit.
 save-conflict = The file changed on disk. Restart the editor before saving again.
 no-search-results = No items match your search.
+
+modal-discard-message = Discard unsaved changes to "%1"?
+btn-discard = Discard
+
+item-badge-new = New!
+
+tab-overview = All Items

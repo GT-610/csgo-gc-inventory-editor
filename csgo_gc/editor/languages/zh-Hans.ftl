@@ -295,3 +295,10 @@ storage-delete-blocked = 请先清空存储单元或取出该物品，再删除�
 storage-def-blocked = 修改物品定义前请先取出已存物品。要转换为存储单元或从存储单元转换，请新建物品。
 save-conflict = 磁盘上的文件已发生变化。请重新启动编辑器后再保存。
 no-search-results = 未找到匹配的物品。
+
+modal-discard-message = 确定要放弃对 "%1" 的未保存修改吗？
+btn-discard = 放弃修改
+
+item-badge-new = 新
+
+tab-overview = 全部物品

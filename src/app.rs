@@ -15,7 +15,7 @@ use crate::settings::Settings;
 use crate::tr;
 use iced::futures::channel::mpsc::UnboundedSender;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
@@ -246,7 +246,8 @@ pub struct CsgoInventoryEditor {
     pub inventory: Inventory,
     pub items_game: Arc<ItemsGame>,
     pub translations: Arc<GameTranslation>,
-    pub open_item_windows: HashSet<u64>,
+    /// Item ids with an open tab, in the order the tabs were opened.
+    pub open_item_windows: Vec<u64>,
     pub edit_item_states: HashMap<u64, EditItemState>,
     pub select_window_open: bool,
     pub select_window_purpose: Option<SelectWindowPurpose>,
@@ -492,7 +493,7 @@ impl CsgoInventoryEditor {
             inventory,
             items_game: Arc::clone(&items_game),
             translations: Arc::clone(&translations),
-            open_item_windows: HashSet::new(),
+            open_item_windows: Vec::new(),
             edit_item_states: HashMap::new(),
             select_window_open: false,
             select_window_purpose: None,
@@ -1123,6 +1124,20 @@ impl CsgoInventoryEditor {
         self.cached_item_indices_by_id.get(&item_id).copied()
     }
 
+    /// Lets integration tests populate the index caches after they assign
+    /// `inventory.items` directly, without exposing the cache internals.
+    /// Marks the inventory as cleanly loaded so editing is allowed in tests.
+    #[cfg(test)]
+    pub fn set_inventory_snapshot_for_tests(&mut self, source: String) {
+        self.inventory_source = Some(source);
+    }
+
+    #[cfg(test)]
+    pub fn refresh_cache_for_tests(&mut self) {
+        self.update_sorted_cache();
+        self.refresh_display_metadata_cache();
+    }
+
     fn update_sorted_cache(&mut self) {
         self.cached_sorted_inventory_indices = (0..self.inventory.items.len()).collect();
         self.cached_sorted_inventory_indices
@@ -1163,7 +1178,7 @@ impl Default for CsgoInventoryEditor {
             inventory: Inventory::default(),
             items_game: Arc::new(ItemsGame::default()),
             translations: Arc::new(GameTranslation::default()),
-            open_item_windows: HashSet::new(),
+            open_item_windows: Vec::new(),
             edit_item_states: HashMap::new(),
             select_window_open: false,
             select_window_purpose: None,

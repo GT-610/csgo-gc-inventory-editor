@@ -8,10 +8,18 @@ use crate::inventory::{
     get_attribute_fluent_key, get_attribute_value_display_name,
 };
 use crate::tr;
-use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
-use iced::{Element, Fill};
+use iced::widget::{
+    button, column, container, pick_list, responsive, row, scrollable, text, text_input,
+};
+use iced::{Background, Border, Color, Element, Fill, Length, Padding};
 
-const ROWS_PER_PAGE: usize = 60;
+const ITEMS_PER_PAGE: usize = 60;
+
+/// Card geometry for the Panorama-style grid.
+const MIN_CARD_WIDTH: f32 = 176.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_HEIGHT: f32 = 78.0;
+const RARITY_STRIP: f32 = 3.0;
 
 type Message = InventoryMessage;
 
@@ -22,6 +30,11 @@ pub(crate) enum InventoryMessage {
     ListPage(usize),
     PickerPage(usize),
     Open(u64),
+    Activate(u64),
+    ShowOverview,
+    RequestClose(u64),
+    ConfirmClose,
+    DismissClose,
     Close(u64),
     StartCreate,
     ChooseTemplate(ItemTemplate),
@@ -50,6 +63,8 @@ pub(crate) struct InventoryView {
     page: usize,
     picker_page: usize,
     diagnostics: bool,
+    /// A tab whose unsaved edits are waiting for a discard confirmation.
+    closing: Option<u64>,
 }
 
 impl InventoryView {
@@ -94,7 +109,26 @@ impl InventoryView {
             Message::ListPage(page) => self.page = page,
             Message::PickerPage(page) => self.picker_page = page,
             Message::Open(id) => self.open_item(state, id),
+            Message::Activate(id) => {
+                if state.open_item_windows.contains(&id) {
+                    self.active = Some(id);
+                }
+            }
+            Message::ShowOverview => self.active = None,
             Message::Close(id) => self.close_item(state, id),
+            Message::RequestClose(id) => {
+                if self.has_unsaved(state, id) {
+                    self.closing = Some(id);
+                } else {
+                    self.close_item(state, id);
+                }
+            }
+            Message::ConfirmClose => {
+                if let Some(id) = self.closing.take() {
+                    self.close_item(state, id);
+                }
+            }
+            Message::DismissClose => self.closing = None,
             Message::StartCreate if state.can_edit_inventory() => {
                 self.active = None;
                 state.show_template_modal = true;
@@ -189,55 +223,46 @@ impl InventoryView {
         if state.show_template_modal && state.can_edit_inventory() {
             return page.push(template_picker()).into();
         }
-        let mut open: Vec<_> = state.open_item_windows.iter().copied().collect();
-        open.sort_unstable();
-        if !open.is_empty() {
-            let mut tabs =
-                row![button(text(tr!("sidebar-inventory"))).on_press(Message::CancelCreate)]
-                    .spacing(4);
-            for id in open {
-                tabs = tabs.push(button(text(format!("#{id}"))).on_press(Message::Open(id)));
-            }
-            page = page.push(
-                scrollable(tabs).direction(scrollable::Direction::Horizontal(Default::default())),
-            );
+        if let Some(id) = self.closing {
+            let name = state
+                .get_item_index(id)
+                .map(|index| state.get_item_display_name(&state.inventory.items[index]))
+                .unwrap_or_default();
+            page = page
+                .push(text(tr!("modal-discard-message").replace("%1", &name)))
+                .push(
+                    row![
+                        button(text(tr!("btn-cancel")))
+                            .style(button::secondary)
+                            .on_press(Message::DismissClose),
+                        button(text(tr!("btn-discard")))
+                            .style(button::danger)
+                            .on_press(Message::ConfirmClose),
+                    ]
+                    .spacing(8),
+                );
+        }
+        if let Some(tabs) = self.tab_bar(state) {
+            page = page.push(tabs);
         }
         if let Some(id) = self.active
             && let Some(draft) = state.edit_item_states.get(&id)
             && let Some(index) = state.get_item_index(id)
         {
             return page
-                .push(item_detail(state, &state.inventory.items[index], draft))
+                .push(item_detail(
+                    state,
+                    &state.inventory.items[index],
+                    draft,
+                    self,
+                ))
                 .into();
         }
         let add = button(text(tr!("btn-add-item")))
             .on_press_maybe(state.can_edit_inventory().then_some(Message::StartCreate));
         let search = text_input(&tr!("search"), &self.query).on_input(Message::Search);
         let header = row![search, add].spacing(8);
-        let visible = page_slice(&self.filtered, self.page);
-        let entries = visible.iter().filter_map(|&id| {
-            let item = &state.inventory.items[state.get_item_index(id)?];
-            let name = state.get_item_display_name(item);
-            let label = row![
-                text(format!("#{id}")).width(95),
-                match Rarity::from_u32(item.rarity).color() {
-                    Some(color) => text(name).color(color),
-                    None => text(name),
-                }
-                .width(Fill),
-                text(format!("{} {}", tr!("header-item-id"), item.def_index)).size(13),
-            ]
-            .spacing(12)
-            .align_y(iced::Alignment::Center);
-            Some(
-                button(label)
-                    .style(button::secondary)
-                    .width(Fill)
-                    .on_press(Message::Open(id))
-                    .into(),
-            )
-        });
-        if visible.is_empty() {
+        if self.filtered.is_empty() {
             return page
                 .push(header)
                 .push(text(tr!("no-search-results")))
@@ -249,8 +274,55 @@ impl InventoryView {
                 self.filtered.len(),
                 Message::ListPage,
             ))
-            .push(scrollable(column(entries).spacing(3).padding([0, 10])).height(Fill))
+            .push(item_grid(state, page_slice(&self.filtered, self.page)))
             .into()
+    }
+
+    /// A single row of item tabs, shown only when something is open so the
+    /// overview is not doubled by the top-level navigation. Every tab closes
+    /// independently, and a tab with unsaved edits asks before discarding them.
+    fn tab_bar(&self, state: &CsgoInventoryEditor) -> Option<Element<'_, Message>> {
+        if state.open_item_windows.is_empty() {
+            return None;
+        }
+        let overview = button(text(tr!("tab-overview")))
+            .style(if self.active.is_none() {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .on_press(Message::ShowOverview);
+        let mut tabs = row![overview].spacing(4).align_y(iced::Alignment::Center);
+        for &id in &state.open_item_windows {
+            let selected = self.active == Some(id);
+            let label = state
+                .get_item_index(id)
+                .map(|index| state.get_item_display_name(&state.inventory.items[index]))
+                .unwrap_or_default();
+            let title = if self.has_unsaved(state, id) {
+                format!("#{id} · {label} •")
+            } else {
+                format!("#{id} · {label}")
+            };
+            let tab = button(text(title))
+                .style(if selected {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::Activate(id));
+            tabs = tabs.push(tab).push(
+                button(text("×"))
+                    .style(button::secondary)
+                    .on_press(Message::RequestClose(id)),
+            );
+        }
+        Some(
+            scrollable(tabs)
+                .direction(scrollable::Direction::Horizontal(Default::default()))
+                .width(Fill)
+                .into(),
+        )
     }
 
     pub(crate) fn picker<'a>(&self, state: &'a CsgoInventoryEditor) -> Element<'a, Message> {
@@ -306,17 +378,20 @@ impl InventoryView {
                 .edit_item_states
                 .entry(id)
                 .or_insert_with(|| draft_from(item));
-            state.open_item_windows.insert(id);
+            if !state.open_item_windows.contains(&id) {
+                state.open_item_windows.push(id);
+            }
             state.show_template_modal = false;
             self.active = Some(id);
         }
     }
 
     fn close_item(&mut self, state: &mut CsgoInventoryEditor, id: u64) {
-        state.open_item_windows.remove(&id);
+        state.open_item_windows.retain(|&open| open != id);
         state.edit_item_states.remove(&id);
         if self.active == Some(id) {
-            self.active = None;
+            // Fall back to the neighbouring tab so closing never strands the view.
+            self.active = state.open_item_windows.last().copied();
         }
     }
 
@@ -329,6 +404,30 @@ impl InventoryView {
         if let Some(draft) = state.edit_item_states.get_mut(&id) {
             apply(draft);
         }
+    }
+
+    fn has_unsaved(&self, state: &CsgoInventoryEditor, id: u64) -> bool {
+        let (Some(index), Some(draft)) =
+            (state.get_item_index(id), state.edit_item_states.get(&id))
+        else {
+            return false;
+        };
+        let item = &state.inventory.items[index];
+        draft.def_index != item.def_index
+            || draft.level != item.level.to_string()
+            || draft.quality != item.quality
+            || draft.rarity != item.rarity
+            || draft.custom_name != item.resolved_custom_name().unwrap_or_default()
+            || draft.attributes.len()
+                != item
+                    .attributes
+                    .keys()
+                    .filter(|&&key| key != ATTRIBUTE_CUSTOM_NAME && !is_storage_attribute(key))
+                    .count()
+            || draft
+                .attributes
+                .iter()
+                .any(|(key, value)| item.attributes.get(key) != Some(value))
     }
 
     fn save_item(&mut self, state: &mut CsgoInventoryEditor, id: u64, close: bool) {
@@ -654,6 +753,7 @@ fn item_detail<'a>(
     state: &'a CsgoInventoryEditor,
     item: &'a Item,
     draft: &'a EditItemState,
+    view: &'a InventoryView,
 ) -> Element<'a, Message> {
     let id = item.id;
     let editable = state.can_edit_inventory();
@@ -674,22 +774,7 @@ fn item_detail<'a>(
         actions
     ]
     .spacing(8);
-    let modified = draft.def_index != item.def_index
-        || draft.level != item.level.to_string()
-        || draft.quality != item.quality
-        || draft.rarity != item.rarity
-        || draft.custom_name != item.resolved_custom_name().unwrap_or_default()
-        || draft.attributes.len()
-            != item
-                .attributes
-                .keys()
-                .filter(|&&key| key != ATTRIBUTE_CUSTOM_NAME && !is_storage_attribute(key))
-                .count()
-        || draft
-            .attributes
-            .iter()
-            .any(|(key, value)| item.attributes.get(key) != Some(value));
-    if modified {
+    if view.has_unsaved(state, id) {
         header = header.push(text(tr!("status-unsaved")).size(14));
     }
     if state.is_live_rcon() {
@@ -854,6 +939,111 @@ fn number_choice<'a>(
         .into()
 }
 
+/// The item grid, laid out like the CS:GO Panorama inventory: a responsive
+/// grid of cards, each tinted from its rarity with a stripe down the left edge,
+/// the item name under the artwork area and the definition id beneath it.
+fn item_grid<'a>(state: &'a CsgoInventoryEditor, ids: &'a [u64]) -> Element<'a, Message> {
+    responsive(move |size| {
+        let columns =
+            (((size.width + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)).floor() as usize).max(1);
+        let card_width = ((size.width - CARD_GAP * (columns - 1) as f32) / columns as f32).max(1.0);
+        let mut rows = column![].spacing(CARD_GAP).width(Fill);
+        for chunk in ids.chunks(columns) {
+            let mut line = row![].spacing(CARD_GAP).width(Fill);
+            for &id in chunk {
+                line = line.push(item_card(state, id, card_width));
+            }
+            rows = rows.push(line);
+        }
+        scrollable(rows.padding([0, 2])).height(Fill).into()
+    })
+    .into()
+}
+
+fn item_card(state: &CsgoInventoryEditor, id: u64, width: f32) -> Element<'_, Message> {
+    let Some(index) = state.get_item_index(id) else {
+        return container(text("")).width(Length::Fixed(width)).into();
+    };
+    let item = &state.inventory.items[index];
+    let rarity = Rarity::from_u32(item.rarity);
+    let name = state.get_item_display_name(item);
+    let stripe = rarity.color().unwrap_or(Color::from_rgb8(64, 68, 74));
+
+    // The rarity bar is a real widget rather than a painted inset so it stays
+    // crisp at every scale factor, like the Panorama tile's left edge.
+    let bar = container(text(""))
+        .width(Length::Fixed(RARITY_STRIP))
+        .height(Fill)
+        .style(move |_theme| container::Style {
+            background: Some(Background::Color(stripe)),
+            ..container::Style::default()
+        });
+
+    let body = column![
+        if item.is_unacknowledged() {
+            container(text(tr!("item-badge-new")).size(10))
+                .padding([1, 5])
+                .style(|_theme| container::Style {
+                    background: Some(Background::Color(Color::from_rgb8(74, 122, 214))),
+                    text_color: Some(Color::WHITE),
+                    border: Border {
+                        radius: 2.0.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                })
+                .into()
+        } else {
+            Element::from(text(""))
+        },
+        text(name)
+            .size(13)
+            .color(Color::from_rgb8(232, 236, 243))
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        text(format!("#{id} · {}", item.def_index))
+            .size(11)
+            .color(Color::from_rgb8(150, 155, 164)),
+    ]
+    .spacing(2)
+    .padding(Padding {
+        top: 7.0,
+        right: 8.0,
+        bottom: 7.0,
+        left: 9.0,
+    });
+
+    let tile = row![bar, body].width(Fill).height(Fill);
+
+    button(tile)
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(CARD_HEIGHT))
+        .padding(0)
+        .style(move |_theme, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(Background::Color(if hovered {
+                    Color::from_rgb8(52, 58, 68)
+                } else {
+                    Color::from_rgb8(32, 35, 41)
+                })),
+                text_color: Color::from_rgb8(232, 236, 243),
+                border: Border {
+                    color: if hovered {
+                        stripe
+                    } else {
+                        Color::from_rgba(1.0, 1.0, 1.0, 0.07)
+                    },
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                shadow: iced::Shadow::default(),
+                snap: true,
+            }
+        })
+        .on_press(Message::Open(id))
+        .into()
+}
+
 fn is_storage_attribute(key: u32) -> bool {
     matches!(
         key,
@@ -865,12 +1055,12 @@ fn is_storage_attribute(key: u32) -> bool {
 }
 
 fn last_page(total: usize) -> usize {
-    total.saturating_sub(1) / ROWS_PER_PAGE
+    total.saturating_sub(1) / ITEMS_PER_PAGE
 }
 
 fn page_slice<T>(data: &[T], page: usize) -> &[T] {
-    let start = page.saturating_mul(ROWS_PER_PAGE).min(data.len());
-    &data[start..start.saturating_add(ROWS_PER_PAGE).min(data.len())]
+    let start = page.saturating_mul(ITEMS_PER_PAGE).min(data.len());
+    &data[start..start.saturating_add(ITEMS_PER_PAGE).min(data.len())]
 }
 
 fn page_controls(
@@ -904,4 +1094,110 @@ fn parse_color(color: &str) -> Option<iced::Color> {
         (value >> 8) as u8,
         value as u8,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A state as it looks after a clean load, so editing is permitted.
+    fn state_with(items: Vec<Item>) -> CsgoInventoryEditor {
+        let mut state = CsgoInventoryEditor::default();
+        state.inventory.items = items;
+        state.set_inventory_snapshot_for_tests(String::new());
+        state.refresh_cache_for_tests();
+        state
+    }
+
+    fn item(id: u64, level: u32) -> Item {
+        Item {
+            id,
+            level,
+            def_index: 7,
+            ..Item::default()
+        }
+    }
+
+    #[test]
+    fn tabs_keep_their_opening_order() {
+        let mut state = state_with(vec![item(1, 1), item(2, 1), item(3, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(3));
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::Open(2));
+        assert_eq!(state.open_item_windows, vec![3, 1, 2]);
+        assert_eq!(view.active, Some(2));
+    }
+
+    #[test]
+    fn reopening_an_open_item_does_not_duplicate_its_tab() {
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::Open(1));
+        assert_eq!(state.open_item_windows, vec![1]);
+    }
+
+    #[test]
+    fn closing_the_active_tab_falls_back_to_a_neighbour() {
+        let mut state = state_with(vec![item(1, 1), item(2, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::Open(2));
+        view.update(&mut state, Message::RequestClose(2));
+        assert_eq!(view.active, Some(1));
+        assert_eq!(state.open_item_windows, vec![1]);
+    }
+
+    #[test]
+    fn closing_the_last_tab_returns_to_the_overview() {
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::RequestClose(1));
+        assert_eq!(view.active, None);
+        assert!(state.open_item_windows.is_empty());
+    }
+
+    #[test]
+    fn closing_a_tab_with_unsaved_edits_asks_first() {
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::Level(1, "42".into()));
+        view.update(&mut state, Message::RequestClose(1));
+        assert_eq!(view.closing, Some(1));
+        assert_eq!(state.open_item_windows, vec![1]);
+
+        view.update(&mut state, Message::DismissClose);
+        assert_eq!(view.closing, None);
+        assert_eq!(state.open_item_windows, vec![1]);
+
+        view.update(&mut state, Message::RequestClose(1));
+        view.update(&mut state, Message::ConfirmClose);
+        assert!(state.open_item_windows.is_empty());
+    }
+
+    #[test]
+    fn switching_tabs_keeps_unsaved_edits_for_the_other_tab() {
+        let mut state = state_with(vec![item(1, 1), item(2, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::Level(1, "42".into()));
+        view.update(&mut state, Message::Open(2));
+        assert!(view.has_unsaved(&state, 1));
+        assert!(!view.has_unsaved(&state, 2));
+        view.update(&mut state, Message::Activate(1));
+        assert_eq!(view.active, Some(1));
+    }
+
+    #[test]
+    fn showing_the_overview_keeps_open_tabs() {
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.update(&mut state, Message::Open(1));
+        view.update(&mut state, Message::ShowOverview);
+        assert_eq!(view.active, None);
+        assert_eq!(state.open_item_windows, vec![1]);
+    }
 }
