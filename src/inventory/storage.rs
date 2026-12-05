@@ -135,10 +135,10 @@ impl Inventory {
             let Some(reference) = candidate.storage_reference()? else {
                 continue;
             };
-            check_account(required_account_id, reference.account_id)?;
             if u64::from(reference.storage_id) != storage_id {
                 continue;
             }
+            check_account(required_account_id, reference.account_id)?;
             if candidate.is_storage_unit() {
                 return Err(StorageError::NestedStorageUnit(candidate.id));
             }
@@ -467,6 +467,53 @@ mod tests {
             })
         );
         assert_eq!(inventory, before);
+    }
+
+    #[test]
+    fn unrelated_storage_units_do_not_enforce_the_target_account() {
+        let mut inventory = inventory();
+        inventory.items.extend([
+            Item {
+                id: 43,
+                def_index: STORAGE_UNIT_DEF_INDEX,
+                attributes: [
+                    (ATTRIBUTE_STORAGE_ITEM_COUNT, "1".into()),
+                    (ATTRIBUTE_STORAGE_MODIFIED_AT, "1".into()),
+                ]
+                .into(),
+                ..Item::default()
+            },
+            Item {
+                id: 44,
+                attributes: [
+                    (ATTRIBUTE_STORAGE_ID_LOW, (ACCOUNT_ID + 1).to_string()),
+                    (ATTRIBUTE_STORAGE_ID_HIGH, "43".into()),
+                ]
+                .into(),
+                ..Item::default()
+            },
+        ]);
+
+        inventory
+            .deposit_into_storage(STORAGE, TARGET, ACCOUNT_ID, MODIFIED_AT)
+            .unwrap();
+        assert_eq!(
+            inventory
+                .inspect_storage_unit(STORAGE)
+                .unwrap()
+                .items
+                .iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![TARGET]
+        );
+        assert_eq!(
+            inventory
+                .inspect_storage_unit(43)
+                .unwrap()
+                .recorded_account_id,
+            Some(ACCOUNT_ID + 1)
+        );
     }
 
     #[test]

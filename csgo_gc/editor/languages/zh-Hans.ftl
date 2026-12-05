@@ -218,6 +218,7 @@ config-rcon-enabled = 启用 RCON 监听:
 config-rcon-bind-address = 绑定地址:
 config-rcon-port = 端口:
 config-rcon-password = 密码:
+config-rcon-password-note = 此 fork 仅允许在回环地址上无密码监听 RCON；绑定到其他地址时必须设置密码。
 config-log-output = 日志输出:
 config-rcon-restart-note = csgo_gc 只在加载时读取此配置。修改 RCON 设置后需要重启或重新加载目标 GC。
 

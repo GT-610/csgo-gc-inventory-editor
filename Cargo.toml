@@ -1,10 +1,9 @@
 [package]
 name = "csgo-inventory-editor"
 version = "0.1.0"
-description = "CSGO-GC Inventory Editor - Cross-platform tool for editing CSGO inventory files"
-authors = ["Your Name <email@example.com>"]
+description = "CSGO-GC Inventory Editor - Cross-platform portable tool for editing CS:GO GC inventory and config files"
 edition = "2024"
-repository = "https://github.com/yourusername/csgo-inventory-editor"
+repository = "https://github.com/GT-610/csgo-gc-inventory-editor"
 
 [dependencies]
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "thread-pool", "crisp", "advanced-shaping", "x11", "wayland"] }

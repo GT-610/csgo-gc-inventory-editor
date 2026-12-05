@@ -298,6 +298,7 @@ fn config_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
                 )
                 .into(),
         ),
+        text(tr!("config-rcon-password-note")),
         number(
             "config-log-output",
             config.log_output,

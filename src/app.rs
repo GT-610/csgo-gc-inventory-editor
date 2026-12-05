@@ -1,6 +1,7 @@
 use crate::config::{Config, ConfigLoader};
 use crate::core::GameDir;
 use crate::i18n::set_language;
+use crate::inventory::vdf::VdfValue;
 use crate::inventory::{
     AVAILABLE_ATTRIBUTES, GameTranslation, Inventory, InventoryLoader, ItemAttribute, ItemsGame,
     ItemsGameLoader, LanguageFileParser, get_attribute_fluent_key,
@@ -17,6 +18,7 @@ use iced::futures::channel::mpsc::UnboundedSender;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -387,24 +389,47 @@ impl CsgoInventoryEditor {
             ));
         }
 
+        let mut config_source = None;
+        let config = if let Some(ref game_dir) = detected_game_dir {
+            let config_path = game_dir.path().join("csgo_gc").join("config.txt");
+            if config_path.exists() {
+                match fs::read_to_string(&config_path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|source| ConfigLoader::parse(&source).map(|config| (config, source)))
+                {
+                    Ok((config, source)) => {
+                        config_source = Some(source);
+                        config
+                    }
+                    Err(error) => {
+                        load_errors.push(format!("Failed to load config: {error}"));
+                        Config::default()
+                    }
+                }
+            } else {
+                Config::default()
+            }
+        } else {
+            Config::default()
+        };
+
         let mut items_game = ItemsGame::default();
         let mut translations = GameTranslation::default();
 
         if let Some(ref game_dir) = detected_game_dir {
-            let items_game_path = game_dir
-                .path()
-                .join("csgo")
-                .join("scripts")
-                .join("items")
-                .join("items_game.txt");
+            let items_game_path = resolve_item_schema_path(game_dir.path(), &config);
             if items_game_path.exists() {
                 match ItemsGameLoader::load(&items_game_path) {
                     Ok(ig) => items_game = ig,
-                    Err(e) => load_errors.push(format!("Failed to load items_game.txt: {}", e)),
+                    Err(e) => load_errors.push(format!(
+                        "Failed to load item schema {}: {}",
+                        items_game_path.display(),
+                        e
+                    )),
                 }
             } else {
                 load_errors.push(format!(
-                    "items_game.txt not found: {}",
+                    "Configured item schema not found: {}",
                     items_game_path.display()
                 ));
             }
@@ -455,30 +480,6 @@ impl CsgoInventoryEditor {
                 }
             }
         }
-
-        let mut config_source = None;
-        let config = if let Some(ref game_dir) = detected_game_dir {
-            let config_path = game_dir.path().join("csgo_gc").join("config.txt");
-            if config_path.exists() {
-                match fs::read_to_string(&config_path)
-                    .map_err(|error| error.to_string())
-                    .and_then(|source| ConfigLoader::parse(&source).map(|config| (config, source)))
-                {
-                    Ok((config, source)) => {
-                        config_source = Some(source);
-                        config
-                    }
-                    Err(error) => {
-                        load_errors.push(format!("Failed to load config: {error}"));
-                        Config::default()
-                    }
-                }
-            } else {
-                Config::default()
-            }
-        } else {
-            Config::default()
-        };
 
         let items_game = Arc::new(items_game);
         let translations = Arc::new(translations);
@@ -1230,8 +1231,63 @@ impl Default for CsgoInventoryEditor {
     }
 }
 
+fn resolve_item_schema_path(game_root: &Path, config: &Config) -> PathBuf {
+    let configured_path = config
+        .passthrough
+        .get("item_schema_path")
+        .and_then(VdfValue::as_string)
+        .unwrap_or("csgo/scripts/items/items_game.txt");
+    let path = Path::new(configured_path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        game_root.join(path)
+    }
+}
+
 fn notify_worker_finished(notify: Option<UnboundedSender<()>>) {
     if let Some(notify) = notify {
         let _ = notify.unbounded_send(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn item_schema_path_defaults_to_the_gc_path() {
+        let config = Config::default();
+        assert_eq!(
+            resolve_item_schema_path(Path::new("game"), &config),
+            Path::new("game/csgo/scripts/items/items_game.txt")
+        );
+    }
+
+    #[test]
+    fn item_schema_path_uses_a_configured_relative_path() {
+        let mut config = Config::default();
+        config.passthrough.insert(
+            "item_schema_path".into(),
+            VdfValue::String("custom/items_game.txt".into()),
+        );
+        assert_eq!(
+            resolve_item_schema_path(Path::new("game"), &config),
+            Path::new("game/custom/items_game.txt")
+        );
+    }
+
+    #[test]
+    fn item_schema_path_keeps_a_configured_absolute_path() {
+        let mut config = Config::default();
+        let configured_path = std::env::temp_dir().join("custom-items_game.txt");
+        config.passthrough.insert(
+            "item_schema_path".into(),
+            VdfValue::String(configured_path.to_string_lossy().into_owned()),
+        );
+        assert_eq!(
+            resolve_item_schema_path(Path::new("game"), &config),
+            configured_path
+        );
     }
 }

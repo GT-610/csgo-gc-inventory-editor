@@ -36,7 +36,6 @@ pub(crate) enum InventoryMessage {
     RequestClose(u64),
     ConfirmClose,
     DismissClose,
-    Close(u64),
     StartCreate,
     ChooseTemplate(ItemTemplate),
     ConfirmTemplate,
@@ -117,7 +116,6 @@ impl InventoryView {
                 }
             }
             Message::ShowOverview => self.active = None,
-            Message::Close(id) => self.close_item(state, id),
             Message::RequestClose(id) => {
                 if self.has_unsaved(state, id) {
                     self.closing = Some(id);
@@ -133,10 +131,12 @@ impl InventoryView {
             Message::DismissClose => self.closing = None,
             Message::StartCreate if state.can_edit_inventory() => {
                 self.active = None;
+                state.selected_template = None;
                 state.show_template_modal = true;
             }
             Message::CancelCreate => {
                 self.active = None;
+                state.selected_template = None;
                 state.show_template_modal = false;
             }
             Message::ChooseTemplate(template) if state.can_edit_inventory() => {
@@ -827,7 +827,7 @@ fn item_detail<'a>(
             .on_press_maybe(editable.then_some(Message::Save(id, true))),
         button(text(tr!("btn-cancel")))
             .style(button::secondary)
-            .on_press(Message::Close(id)),
+            .on_press(Message::RequestClose(id)),
         button(text(tr!("btn-delete")))
             .style(button::danger)
             .on_press_maybe(editable.then_some(Message::AskDelete(id))),
@@ -1331,9 +1331,17 @@ mod tests {
         let mut state = state_with(vec![]);
         let mut view = InventoryView::default();
         view.update(&mut state, Message::StartCreate);
+        view.update(
+            &mut state,
+            Message::ChooseTemplate(ItemTemplate::StatTrakMusicKit),
+        );
         view.update(&mut state, Message::CancelCreate);
         assert!(!state.show_template_modal);
         assert!(!state.select_window_open);
+        assert_eq!(state.selected_template, None);
+
+        view.update(&mut state, Message::StartCreate);
+        assert_eq!(state.selected_template, None);
     }
 
     #[test]

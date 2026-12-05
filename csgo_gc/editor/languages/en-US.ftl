@@ -218,6 +218,7 @@ config-rcon-enabled = Enable RCON listener:
 config-rcon-bind-address = Bind address:
 config-rcon-port = Port:
 config-rcon-password = Password:
+config-rcon-password-note = The fork allows passwordless RCON only on loopback addresses; configure a password for any other bind address.
 config-log-output = Log output:
 config-rcon-restart-note = csgo_gc reads this configuration at load time. Restart or reload the target GC after changing RCON settings.
 

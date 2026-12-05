@@ -1,28 +1,54 @@
 [简体中文](README_zh-CN.md)
 
-# CSGO GC Editor
+# CSGO GC Inventory Editor
 
-A portable desktop editor for inventory and config files from the [GT-610 CS:GO GC fork](https://github.com/GT-610/csgo-gc). Builds target Windows x64, Intel and Apple Silicon macOS, and Linux x64. The interface uses iced and tiny-skia for CPU rendering.
+A portable desktop editor for the [GT-610/csgo-gc](https://github.com/GT-610/csgo-gc) inventory and configuration files. The editor is designed to run directly from the game directory without an installer.
 
-## Run the editor
+## Download and run
 
-1. Extract the ZIP for your OS directly into the game directory containing `csgo/` and `csgo_gc/`.
-2. Close the game before offline edits and keep a backup of the inventory and config.
-3. Launch the executable from the game directory. For authenticated live editing, use the RCON tab.
+Download the ZIP for your operating system and CPU from the [latest rolling release](https://github.com/GT-610/csgo-gc-inventory-editor/releases/tag/release). Extract the ZIP into the game directory containing `csgo/` and `csgo_gc/`, then run the editor executable from there.
+
+The editor reads game data relative to its executable and writes only the inventory, config, and editor data it is asked to update. It does not patch the game executable or require administrator privileges. Back up important files before editing, and avoid editing the same files in the game and editor at the same time.
+
+See [portable packaging notes](docs/PACKAGING.md) for package contents and build details.
 
 ## Features
 
-- Search and edit inventory, including item names, skins, stickers, graffiti, and other item attributes.
-- Create weapons, cases, keys, and music kits from templates.
-- View Storage Unit contents and deposit or withdraw items in the offline inventory.
-- Edit GC player statistics and configuration. Partial or failed inventory loads are read-only, and offline saves check for changes made on disk.
-- Connect to RCON to list, find, inspect, give, remove, or save items on the running GC.
-- Switch between English and Simplified Chinese, or load optional online game metadata.
+- Browse, search, and edit inventory items, including item definitions, rarity, quality, custom names, and attributes.
+- Create items from weapon, case, and music-kit templates.
+- Manage Storage Unit contents with account and capacity checks.
+- Connect to the fork's Source RCON server to list, find, inspect, add, remove, and save items.
+- Edit supported `config.txt` fields while preserving unmodelled inventory and config data.
+- English and Simplified Chinese interface, light/dark/system themes, and optional online game-data updates.
+- Snapshot-checked, atomic file saves help prevent overwriting changes made by another process.
 
-## Build
+## Supported platforms
 
-Run `cargo build --locked` for a development binary or `cargo build --locked --release` for an optimized binary. Place the binary in your game directory to launch it. See [portable packaging](docs/PACKAGING.md) for commands and platform requirements.
+Portable builds are provided for:
+
+- Windows x64
+- macOS Intel (x86-64)
+- macOS Apple Silicon (ARM64)
+- Linux x64 on glibc-based systems with an X11 or Wayland desktop session
+
+The interface uses CPU rendering; it does not require a particular GPU API such as DirectX, Metal, or Vulkan. macOS builds are unsigned, so macOS may require you to approve opening the downloaded application.
+
+## Build and test
+
+Install the stable Rust toolchain and the platform dependencies described in [portable packaging notes](docs/PACKAGING.md). From the repository root:
+
+```bash
+cargo build --locked
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+Build a release package for your platform with `scripts/package.py`; see the packaging notes for the Windows example and CI matrix.
 
 ## License
 
-The application uses the [MIT License](LICENSE). Its embedded font is a subset of [Fusion-JetBrainsMapleMono](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono) under the [SIL Open Font License 1.1](assets/OFL.txt).
+The project is licensed under the [MIT License](LICENSE). The bundled font is licensed under [OFL-1.1](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/blob/main/OFL.txt); its notice is included in each portable package.
+
+## Contributing
+
+Issues and pull requests are welcome in this repository.
