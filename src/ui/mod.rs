@@ -18,6 +18,13 @@ use rcon_page::{RconForm, RconMessage};
 use settings_page::{SettingsForm, SettingsMessage};
 use storage_page::{StorageMessage, StorageView};
 
+/// An unbounded channel of the same type the desktop registers as its worker
+/// notifier, so tests can observe the notification a worker sends.
+#[cfg(test)]
+pub(crate) fn test_channel() -> (mpsc::UnboundedSender<()>, mpsc::UnboundedReceiver<()>) {
+    mpsc::unbounded()
+}
+
 #[derive(Default)]
 pub(crate) struct Desktop {
     state: Option<CsgoInventoryEditor>,

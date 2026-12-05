@@ -31,7 +31,7 @@ Portable builds are provided for:
 - macOS Apple Silicon (ARM64)
 - Linux x64 on glibc-based systems with an X11 or Wayland desktop session
 
-The interface uses CPU rendering and the operating system's own fonts; it does not require a particular GPU API such as DirectX, Metal, or Vulkan, and it does not bundle a font. Text in any script renders through the system font stack, so custom item names work regardless of language. macOS builds are unsigned, so macOS may require you to approve opening the downloaded application.
+The interface uses CPU rendering and the operating system's installed fonts; it does not require a particular GPU API such as DirectX, Metal, or Vulkan, and it does not bundle a font. Rendering requires a system font that covers the text: Windows and macOS already include CJK coverage, while Linux needs a CJK-capable font (such as Noto Sans CJK) for the Simplified Chinese interface. macOS builds are unsigned, so macOS may require you to approve opening the downloaded application.
 
 ## Build and test
 

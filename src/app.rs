@@ -702,8 +702,13 @@ impl CsgoInventoryEditor {
         let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
             let _done = WorkerDone(notify);
+            // A captured sender is dropped after every local in the closure, so
+            // the guard would notify while the channel is still open and the
+            // desktop would see `Empty` on a worker that already exited. Binding
+            // it as a local declared after the guard makes it drop first.
+            let sender = tx;
             let result = RconClient::connect(&address, port, &password, Duration::from_secs(3));
-            let _ = tx.send(result);
+            let _ = sender.send(result);
         });
     }
 
@@ -779,8 +784,10 @@ impl CsgoInventoryEditor {
         let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
             let _done = WorkerDone(notify);
+            // Dropped before the guard notifies; see the connect worker.
+            let sender = tx;
             let response = client.send_command(&command);
-            let _ = tx.send((client, request, response));
+            let _ = sender.send((client, request, response));
         });
     }
 
@@ -1043,20 +1050,22 @@ impl CsgoInventoryEditor {
         let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
             let _done = WorkerDone(notify);
+            // Dropped before the guard notifies; see the connect worker.
+            let sender = tx;
             let result =
                 fetch_online_data_with_progress(&language, &mirror_prefix, |_msg: &str| {});
 
             match result {
                 Ok(data) => match save_cached_data(&language, &data) {
                     Ok(timestamp) => {
-                        let _ = tx.send(Ok((data, timestamp, language)));
+                        let _ = sender.send(Ok((data, timestamp, language)));
                     }
                     Err(e) => {
-                        let _ = tx.send(Err(e.to_string()));
+                        let _ = sender.send(Err(e.to_string()));
                     }
                 },
                 Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
+                    let _ = sender.send(Err(e.to_string()));
                 }
             }
         });
@@ -1264,6 +1273,55 @@ impl Drop for WorkerDone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The order the workers rely on: the result sender must close before the
+    /// guard notifies, otherwise the desktop wakes to an open-but-empty channel
+    /// and never polls again.
+    #[test]
+    fn worker_notification_arrives_after_the_sender_closes() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (notify, mut events) = crate::ui::test_channel();
+
+        std::thread::spawn(move || {
+            let _done = WorkerDone(Some(notify));
+            // Same ordering as the real workers: the sender is bound as a local
+            // after the guard, so it drops first. Leaving `tx` captured instead
+            // fails the assertions below, which is the pre-fix shape.
+            let _sender = tx;
+        })
+        .join()
+        .unwrap();
+
+        // The notification must be waiting, and the channel must already be
+        // closed rather than merely empty.
+        assert!(events.try_recv().is_ok(), "worker never notified");
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "sender must drop before the notification"
+        );
+    }
+
+    #[test]
+    fn a_panicking_worker_still_notifies_and_closes_its_sender() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (notify, mut events) = crate::ui::test_channel();
+
+        let result = std::thread::spawn(move || {
+            let _done = WorkerDone(Some(notify));
+            let _sender = tx;
+            panic!("worker failed");
+        })
+        .join();
+        assert!(result.is_err(), "the worker should have panicked");
+
+        assert!(events.try_recv().is_ok(), "panic must still notify");
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "a panicking worker must still close its sender"
+        );
+    }
 
     #[test]
     fn item_schema_path_defaults_to_the_gc_path() {

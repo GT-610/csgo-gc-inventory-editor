@@ -31,7 +31,7 @@
 - macOS Apple Silicon（ARM64）
 - Linux x64（基于 glibc，并需要 X11 或 Wayland 桌面会话）
 
-界面使用 CPU 渲染，并直接使用操作系统字体；不依赖 DirectX、Metal 或 Vulkan 等特定 GPU API，也不内置字体。任意文字都由系统字体栈渲染，自定义物品名称不受语言限制。macOS 构建未签名，系统可能会要求用户确认后才能打开下载的应用。
+界面使用 CPU 渲染，并直接使用操作系统已安装的字体；不依赖 DirectX、Metal 或 Vulkan 等特定 GPU API，也不内置字体。渲染需要系统字体覆盖相应文字：Windows 和 macOS 已自带中日韩字形，Linux 若要显示简体中文界面则需要安装支持中日韩的字体（例如 Noto Sans CJK）。macOS 构建未签名，系统可能会要求用户确认后才能打开下载的应用。
 
 ## 构建与测试
 
