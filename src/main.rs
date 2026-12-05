@@ -209,21 +209,11 @@ impl eframe::App for CsgoInventoryEditor {
                     if let Some((def_index_str, _, _)) = self.select_window_items.get(selected_idx)
                         && let Ok(def_index) = def_index_str.parse::<u32>()
                     {
-                        let new_inventory_id = self
-                            .inventory
-                            .items
-                            .iter()
-                            .map(|i| i.inventory)
-                            .max()
-                            .unwrap_or(0)
-                            + 1;
-
-                        let new_item_id =
-                            self.inventory.items.iter().map(|i| i.id).max().unwrap_or(1) + 1;
+                        let new_item_id = self.inventory.next_item_id();
 
                         let template = self.selected_template.unwrap_or(ItemTemplate::Empty);
-                        let mut new_item = template.create_item(new_item_id, def_index);
-                        new_item.inventory = new_inventory_id;
+                        // The template already marks the item unacknowledged.
+                        let new_item = template.create_item(new_item_id, def_index);
 
                         self.inventory.items.push(new_item);
                         self.mark_inventory_changed();
@@ -239,21 +229,10 @@ impl eframe::App for CsgoInventoryEditor {
                     if let Some((def_index_str, _, _)) = self.select_window_items.get(selected_idx)
                         && let Ok(def_index) = def_index_str.parse::<u32>()
                     {
-                        let mut next_inventory_id = self
-                            .inventory
-                            .items
-                            .iter()
-                            .map(|i| i.inventory)
-                            .max()
-                            .unwrap_or(0)
-                            + 1;
-
-                        let mut next_item_id =
-                            self.inventory.items.iter().map(|i| i.id).max().unwrap_or(1) + 1;
+                        let next_item_id = self.inventory.next_item_id();
 
                         let template = self.selected_template.unwrap_or(ItemTemplate::WeaponCase);
-                        let mut new_item = template.create_item(next_item_id, def_index);
-                        new_item.inventory = next_inventory_id;
+                        let new_item = template.create_item(next_item_id, def_index);
 
                         self.inventory.items.push(new_item);
                         self.open_item_windows.insert(next_item_id);
@@ -263,13 +242,11 @@ impl eframe::App for CsgoInventoryEditor {
                             .first()
                             .copied()
                         {
-                            next_inventory_id += 1;
-                            next_item_id += 1;
-
-                            let mut key_item =
-                                ItemTemplate::Empty.create_item(next_item_id, key_def_index);
-                            key_item.inventory = next_inventory_id;
+                            let key_item_id = self.inventory.next_item_id();
+                            let key_item =
+                                ItemTemplate::Empty.create_item(key_item_id, key_def_index);
                             self.inventory.items.push(key_item);
+                            self.open_item_windows.insert(key_item_id);
                         }
 
                         self.mark_inventory_changed();
@@ -354,23 +331,12 @@ impl eframe::App for CsgoInventoryEditor {
                         self.select_window_items.get(selected_idx)
                         && let Ok(music_id) = music_index_str.parse::<u32>()
                     {
-                        let new_inventory_id = self
-                            .inventory
-                            .items
-                            .iter()
-                            .map(|i| i.inventory)
-                            .max()
-                            .unwrap_or(0)
-                            + 1;
-
-                        let new_item_id =
-                            self.inventory.items.iter().map(|i| i.id).max().unwrap_or(1) + 1;
+                        let new_item_id = self.inventory.next_item_id();
 
                         let template = self
                             .selected_template
                             .unwrap_or(ItemTemplate::NormalMusicKit);
-                        let mut new_item = template.create_music_kit(new_item_id, music_id);
-                        new_item.inventory = new_inventory_id;
+                        let new_item = template.create_music_kit(new_item_id, music_id);
 
                         self.inventory.items.push(new_item);
                         self.mark_inventory_changed();

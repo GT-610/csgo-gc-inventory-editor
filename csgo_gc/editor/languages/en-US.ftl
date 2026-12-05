@@ -206,6 +206,7 @@ attr-232 = Spray Remaining
 attr-233 = Spray Color
 load-errors-help = Check that the required game data files (items_game.txt, language files) exist next to the executable in the csgo directory, or verify file permissions.
 load-errors-title = Failed to Load Game Data
+load-warnings-title = Loaded with warnings (some entries were skipped)
 
 # Runtime Mode
 readonly-rcon-message = RCON is connected. inventory.txt and config.txt are read-only until you disconnect.

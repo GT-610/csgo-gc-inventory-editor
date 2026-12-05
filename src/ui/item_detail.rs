@@ -34,7 +34,9 @@ pub fn draw_item_detail_windows(
         let item_rarity = item.rarity;
         let item_quality = item.quality;
         let item_attributes = item.attributes.clone();
-        let base_custom_name = item.custom_name.clone().unwrap_or_default();
+        // csgo_gc stores custom names in attribute 111 and only reads the
+        // `custom_name` field as a migration fallback.
+        let base_custom_name = item.resolved_custom_name().unwrap_or_default().to_string();
         let display_name = state.get_item_display_name(item);
         let item_base_name = state
             .items_game
@@ -434,12 +436,20 @@ pub fn draw_item_detail_windows(
         item.level = edit_state.level;
         item.rarity = edit_state.rarity;
         item.quality = edit_state.quality;
-        item.custom_name = if edit_state.custom_name.is_empty() {
-            None
-        } else {
-            Some(edit_state.custom_name.clone())
-        };
         item.attributes = edit_state.attributes.clone();
+        // Keep the name in attribute 111, which is what csgo_gc reads and
+        // writes. `custom_name` is left as the legacy migration field.
+        if edit_state.custom_name.is_empty() {
+            item.attributes
+                .remove(&crate::inventory::ATTRIBUTE_CUSTOM_NAME);
+            item.custom_name = None;
+        } else {
+            item.attributes.insert(
+                crate::inventory::ATTRIBUTE_CUSTOM_NAME,
+                edit_state.custom_name.clone(),
+            );
+            item.custom_name = Some(edit_state.custom_name.clone());
+        }
     }
 
     if pending_save_item_id.is_some() && !read_only {

@@ -206,3 +206,49 @@ inventory-error-title = 读取库存错误
 inventory-error-help = 请检查游戏目录设置或文件权限
 load-errors-help = 请确保可执行文件旁边的 csgo 目录中包含所需的游戏数据文件（items_game.txt、语言文件），或检查文件权限。
 load-errors-title = 游戏数据加载失败
+load-warnings-title = 加载完成但有警告（部分条目被跳过）
+
+# Runtime Mode
+readonly-rcon-message = RCON 已连接。断开前 inventory.txt 和 config.txt 为只读。
+
+# Config RCON
+appid-override = App ID 覆盖:
+config-rcon-title = 目标 GC RCON
+config-rcon-enabled = 启用 RCON 监听:
+config-rcon-bind-address = 绑定地址:
+config-rcon-port = 端口:
+config-rcon-password = 密码:
+config-log-output = 日志输出:
+config-rcon-restart-note = csgo_gc 只在加载时读取此配置。修改 RCON 设置后需要重启或重新加载目标 GC。
+
+# RCON Page
+rcon-title = RCON
+rcon-status-connected = 已连接。离线文件为只读。
+rcon-status-disconnected = 未连接。可以进行离线编辑。
+rcon-address = 地址:
+rcon-port = 端口:
+rcon-password = 密码:
+rcon-connect = 连接
+rcon-disconnect = 断开
+rcon-raw-command = 原始命令
+rcon-send = 发送
+rcon-ping = Ping
+rcon-status = 状态
+rcon-help = 帮助
+rcon-clients = 客户端
+rcon-refresh-inventory = 刷新库存
+rcon-give-item = 给予物品
+rcon-defindex = DefIndex:
+rcon-count = 数量:
+rcon-paint = 皮肤:
+rcon-seed = 种子:
+rcon-wear = 磨损:
+rcon-stattrak = StatTrak:
+rcon-give = 给予
+rcon-remove-item = 移除物品
+rcon-item-id = 物品 ID
+rcon-remove = 移除
+rcon-last-response = 最近响应
+rcon-log = 日志
+rcon-send-this-item = 通过 RCON 发送
+sidebar-rcon = RCON

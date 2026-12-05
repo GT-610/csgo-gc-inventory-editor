@@ -36,6 +36,23 @@ pub fn draw_inventory_page(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
                 ui.label(egui::RichText::new(message).color(egui::Color32::YELLOW));
                 ui.separator();
             }
+            if state.has_load_warnings() {
+                // The inventory loaded, but some entries were skipped. Saving now
+                // would drop them, so the user has to see this before editing.
+                ui.collapsing(
+                    egui::RichText::new(tr!("load-warnings-title")).color(egui::Color32::YELLOW),
+                    |ui| {
+                        for warning in state.get_load_warnings() {
+                            ui.label(
+                                egui::RichText::new(warning)
+                                    .size(13.0)
+                                    .color(egui::Color32::LIGHT_YELLOW),
+                            );
+                        }
+                    },
+                );
+                ui.separator();
+            }
             crate::ui::draw_toolbar(ui, state);
         });
 

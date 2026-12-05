@@ -1,5 +1,5 @@
 use crate::inventory::models::Inventory;
-use crate::inventory::parser::{InventoryParser, VdfInventoryParser};
+use crate::inventory::parser::{InventoryParser, ParseWarnings, VdfInventoryParser};
 use std::path::Path;
 
 static DEFAULT_PARSER: VdfInventoryParser = VdfInventoryParser;
@@ -8,21 +8,41 @@ pub struct InventoryLoader;
 
 impl InventoryLoader {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Inventory, InventoryLoadError> {
+        Self::load_with_warnings(path).map(|(inventory, _warnings)| inventory)
+    }
+
+    /// Loads an inventory, reporting items that were skipped instead of failing
+    /// the whole file.
+    pub fn load_with_warnings<P: AsRef<Path>>(
+        path: P,
+    ) -> Result<(Inventory, ParseWarnings), InventoryLoadError> {
         let content = std::fs::read_to_string(path).map_err(InventoryLoadError::Io)?;
 
-        Self::parse_from_str(&content)
+        Self::parse_from_str_with_warnings(&content)
     }
 
     pub fn load_from_game_dir<P: AsRef<Path>>(
         game_dir: P,
     ) -> Result<Inventory, InventoryLoadError> {
+        Self::load_from_game_dir_with_warnings(game_dir).map(|(inventory, _)| inventory)
+    }
+
+    pub fn load_from_game_dir_with_warnings<P: AsRef<Path>>(
+        game_dir: P,
+    ) -> Result<(Inventory, ParseWarnings), InventoryLoadError> {
         let inventory_path = game_dir.as_ref().join("csgo_gc").join("inventory.txt");
-        Self::load(&inventory_path)
+        Self::load_with_warnings(&inventory_path)
     }
 
     pub fn parse_from_str(content: &str) -> Result<Inventory, InventoryLoadError> {
+        Self::parse_from_str_with_warnings(content).map(|(inventory, _warnings)| inventory)
+    }
+
+    pub fn parse_from_str_with_warnings(
+        content: &str,
+    ) -> Result<(Inventory, ParseWarnings), InventoryLoadError> {
         DEFAULT_PARSER
-            .parse(content)
+            .parse_with_warnings(content)
             .map_err(InventoryLoadError::Parse)
     }
 

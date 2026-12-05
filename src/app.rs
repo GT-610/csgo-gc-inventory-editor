@@ -155,7 +155,9 @@ impl ItemTemplate {
 
         crate::inventory::Item {
             id,
-            inventory: 0,
+            // New items start unacknowledged; the client clears bit 30 by
+            // sending CMsgSetItemPositions with a real position.
+            inventory: crate::inventory::INVENTORY_UNACKNOWLEDGED_INVALID,
             def_index,
             level: 1,
             quality,
@@ -170,6 +172,7 @@ impl ItemTemplate {
             custom_name: None,
             attributes,
             equipped_state: HashMap::new(),
+            passthrough: std::collections::BTreeMap::new(),
         }
     }
 
@@ -194,7 +197,7 @@ impl ItemTemplate {
 
         crate::inventory::Item {
             id,
-            inventory: 0,
+            inventory: crate::inventory::INVENTORY_UNACKNOWLEDGED_INVALID,
             def_index: 1314,
             level: 1,
             quality,
@@ -205,6 +208,7 @@ impl ItemTemplate {
             custom_name: None,
             attributes,
             equipped_state: HashMap::new(),
+            passthrough: std::collections::BTreeMap::new(),
         }
     }
 
@@ -299,6 +303,9 @@ pub struct CsgoInventoryEditor {
     cached_items_count: usize,
     cached_item_display_names: RefCell<HashMap<u64, String>>,
     load_errors: Vec<String>,
+    /// Recoverable problems: items that were skipped, duplicate ids, and so on.
+    /// The inventory still loaded and is editable.
+    load_warnings: Vec<String>,
     last_theme: Option<Theme>,
 }
 
@@ -396,9 +403,13 @@ impl CsgoInventoryEditor {
         let detected_game_dir = GameDir::new().ok();
 
         let mut load_errors = Vec::new();
+        let mut load_warnings = Vec::new();
         let inventory = if let Some(ref game_dir) = detected_game_dir {
-            match InventoryLoader::load_from_game_dir(game_dir.path()) {
-                Ok(inv) => inv,
+            match InventoryLoader::load_from_game_dir_with_warnings(game_dir.path()) {
+                Ok((inv, warnings)) => {
+                    load_warnings.extend(warnings.messages);
+                    inv
+                }
                 Err(e) => {
                     load_errors.push(format!("Failed to load inventory: {}", e));
                     Inventory::default()
@@ -408,6 +419,12 @@ impl CsgoInventoryEditor {
             load_errors.push("Failed to detect game directory".to_string());
             Inventory::default()
         };
+
+        for duplicate_id in inventory.duplicate_item_ids() {
+            load_warnings.push(format!(
+                "Item id {duplicate_id} appears more than once; csgo_gc renumbers duplicates on load"
+            ));
+        }
 
         let mut items_game = ItemsGame::default();
         let mut translations = GameTranslation::default();
@@ -548,6 +565,7 @@ impl CsgoInventoryEditor {
             cached_items_count: 0,
             cached_item_display_names: RefCell::new(HashMap::new()),
             load_errors,
+            load_warnings,
             last_theme: Some(settings.theme),
         };
 
@@ -851,6 +869,14 @@ impl CsgoInventoryEditor {
 
     pub fn get_load_errors(&self) -> &[String] {
         &self.load_errors
+    }
+
+    pub fn has_load_warnings(&self) -> bool {
+        !self.load_warnings.is_empty()
+    }
+
+    pub fn get_load_warnings(&self) -> &[String] {
+        &self.load_warnings
     }
 
     pub fn get_rarity_name(&self, rarity_id: u32) -> String {
@@ -1199,6 +1225,7 @@ impl Default for CsgoInventoryEditor {
             cached_items_count: 0,
             cached_item_display_names: RefCell::new(HashMap::new()),
             load_errors: Vec::new(),
+            load_warnings: Vec::new(),
             last_theme: None,
         }
     }

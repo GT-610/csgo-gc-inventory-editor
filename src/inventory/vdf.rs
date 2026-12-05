@@ -1,6 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum VdfValue {
     String(String),
     Object(HashMap<String, VdfValue>),
@@ -115,6 +116,17 @@ impl VdfParser {
                     "equipped_state",
                 ];
 
+                // Mirrors Inventory::WriteToFile() in csgo_gc.
+                const INVENTORY_ROOT_FIELD_ORDER: &[&str] = &[
+                    "format_version",
+                    "player_state",
+                    "items",
+                    "stats_subscription",
+                    "seasonal_operations",
+                    "default_equips",
+                    "event_favorites",
+                ];
+
                 const CONFIG_FIELD_ORDER: &[&str] = &[
                     "appid_override",
                     "ranks",
@@ -147,8 +159,7 @@ impl VdfParser {
                 let is_attributes_or_equipped =
                     o.keys().all(|k| k.parse::<u64>().is_ok()) && !has_item_fields;
 
-                let is_root_level =
-                    depth == 0 && o.contains_key("items") && o.contains_key("default_equips");
+                let is_root_level = depth == 0 && o.contains_key("items");
 
                 let is_config_root =
                     depth == 0 && o.contains_key("ranks") && o.contains_key("rarity_weights");
@@ -165,7 +176,7 @@ impl VdfParser {
                     });
 
                 if is_root_level {
-                    Self::sort_keys_by_order(&mut keys, &["items", "default_equips"]);
+                    Self::sort_keys_by_order(&mut keys, INVENTORY_ROOT_FIELD_ORDER);
                 } else if is_config_root {
                     Self::sort_keys_by_order(&mut keys, CONFIG_FIELD_ORDER);
                 } else if is_ranks_object {
@@ -227,6 +238,9 @@ impl VdfParser {
             .replace('\t', "\\t")
     }
 
+    /// Orders `keys` by `order`, then alphabetically for keys `order` does not
+    /// list. HashMap iteration order is not stable, so unknown keys are sorted
+    /// by name to keep output deterministic across runs.
     fn sort_keys_by_order(keys: &mut [&String], order: &[&str]) {
         keys.sort_by(|a, b| {
             let a_idx = order
@@ -237,7 +251,7 @@ impl VdfParser {
                 .iter()
                 .position(|&x| x == b.as_str())
                 .unwrap_or(usize::MAX);
-            a_idx.cmp(&b_idx)
+            a_idx.cmp(&b_idx).then_with(|| a.cmp(b))
         });
     }
 }
