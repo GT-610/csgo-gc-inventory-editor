@@ -2,63 +2,27 @@
 
 # CSGO GC Editor
 
-A desktop application for editing [CS:GO GC](https://github.com/mikkokko/csgo_gc) inventory and config.
+A portable desktop editor for inventory and config files from the [GT-610 CS:GO GC fork](https://github.com/GT-610/csgo-gc). Builds target Windows x64, Intel and Apple Silicon macOS, and Linux x64. The interface uses iced and tiny-skia for CPU rendering.
 
-Supports Windows and macOS. Linux support is planned for a future release.
+## Run the editor
+
+1. Extract the ZIP for your OS directly into the game directory containing `csgo/` and `csgo_gc/`.
+2. Close the game before offline edits and keep a backup of the inventory and config.
+3. Launch the executable from the game directory. For authenticated live editing, use the RCON tab.
 
 ## Features
 
-<table>
-  <tr>
-    <td><img width="1548" height="854" alt="Main Menu" src="https://github.com/user-attachments/assets/44b9c8a3-58dd-4dbc-a28d-a7aad367334a" /></td>
-    <td><img width="1548" height="854" alt="Item details and skin selection" src="https://github.com/user-attachments/assets/0e268720-5ea6-4386-bae5-78d4bfe26c71" /></td>
-  </tr>
-  <tr>
-    <td><img width="1092" height="632" alt="Create from templates" src="https://github.com/user-attachments/assets/7ffbf75f-c6c6-44c5-8842-331a335d40e3" /></td>
-    <td><img width="1092" height="575" alt="Automatically sync rarity" src="https://github.com/user-attachments/assets/bce41022-041d-4d8b-aaf7-a7597d4f6f8b" /></td>
-  <tr>
-    <td><img width="1548" height="854" alt="Player config editing" src="https://github.com/user-attachments/assets/98ada0ed-4b93-4816-912d-24ed204e6cc2" /></td>
-    <td><img width="1548" height="854" alt="What you see is what you get" src="https://github.com/user-attachments/assets/e2461ae0-ba75-408a-ac33-05221f8aa820" /></td>
-  </tr>
-</table>
+- Search and edit inventory, including item names, skins, stickers, graffiti, and other item attributes.
+- Create weapons, cases, keys, and music kits from templates.
+- View Storage Unit contents and deposit or withdraw items in the offline inventory.
+- Edit GC player statistics and configuration. Partial or failed inventory loads are read-only, and offline saves check for changes made on disk.
+- Connect to RCON to list, find, inspect, give, remove, or save items on the running GC.
+- Switch between English and Simplified Chinese, or load optional online game metadata.
 
-- **Inventory Management**: View and edit CS:GO inventory items
-- **Item Templates**: Create items using predefined templates: Weapons, cases, and music kits
-- **Rarity System**: Color-coded item rarity display
-- **Search**: Quick search for items
-- **Config editing**: Customize GC by editing `config.txt`
-- **Multi-language Support**: English and Simplified Chinese
+## Build
 
-## Requirements
-
-- **Graphics Driver**: 
-  - Windows: DirectX 12 (DX12)
-  - macOS: Metal
-  - Linux: Vulkan (planned for a future release)
-
-## Building
-
-```bash
-# Clone the repository
-git clone https://github.com/GT-610/csgo-gc-inventory-editor
-cd csgo-gc-inventory-editor
-
-# Build in development mode
-cargo build
-
-# Build in release mode
-cargo build --release
-
-# Run the application
-cargo run
-```
+Run `cargo build --locked` for a development binary or `cargo build --locked --release` for an optimized binary. Place the binary in your game directory to launch it. See [portable packaging](docs/PACKAGING.md) for commands and platform requirements.
 
 ## License
 
-This project is under [MIT License](LICENSE).
-
-Font used in the application ([Fusion-JetBrainsMapleMono](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono)) is licensed under [OFL-1.1 license](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/blob/main/OFL.txt).
-
-## Contributing
-
-Contributions are welcome! Please feel free to open an issue or submit a Pull Request.
+The application uses the [MIT License](LICENSE). Its embedded font is a subset of [Fusion-JetBrainsMapleMono](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono) under the [SIL Open Font License 1.1](assets/OFL.txt).

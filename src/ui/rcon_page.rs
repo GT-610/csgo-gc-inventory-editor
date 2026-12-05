@@ -1,569 +1,533 @@
 use crate::app::{CsgoInventoryEditor, SelectWindowPurpose};
-use crate::inventory::get_attribute_value_display_name;
-use eframe::egui;
-use egui_i18n::tr;
+use crate::inventory::ItemAttribute;
+use crate::rcon::commands::{build_give_item_command, is_valid_quality, is_valid_rarity};
+use crate::rcon::inventory::{InventoryCommand, InventoryResponse};
+use crate::tr;
+use iced::widget::{button, column, pick_list, row, rule, scrollable, text, text_input};
+use iced::{Element, Fill};
 
-pub fn draw_rcon_page(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    let connected = state.is_live_rcon();
-    let connecting = state.is_connecting_rcon();
-    let sending = state.is_sending_rcon_command();
-    let can_send = connected && !connecting && !sending;
-    let mut actions = RconPageActions::default();
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading(label(state, RconLabel::Title));
-        ui.add_space(8.0);
-        draw_status(ui, state, connected, connecting, sending);
-        ui.separator();
-        draw_connection(ui, state, connected, connecting, sending, &mut actions);
-        ui.separator();
-        draw_raw_command(ui, state, can_send, &mut actions);
-        ui.separator();
-        draw_give_item(ui, state, can_send, &mut actions);
-        ui.separator();
-        draw_remove_item(ui, state, can_send, &mut actions);
-        ui.separator();
-        draw_response_and_log(ui, state);
-    });
-
-    handle_actions(state, actions);
+#[derive(Debug, Clone)]
+pub enum RconMessage {
+    Input(Field, String),
+    Connect,
+    Disconnect,
+    Raw,
+    Quick(&'static str),
+    Give,
+    Remove,
+    Select(SelectWindowPurpose),
+    Inventory(InventoryOperation),
+    ToggleLog,
 }
 
-#[derive(Default)]
-struct RconPageActions {
-    connect: bool,
-    disconnect: bool,
-    send_raw: bool,
-    quick_command: Option<&'static str>,
-    send_give: bool,
-    remove: bool,
-    select_item: bool,
-    select_paint: bool,
-}
-
-#[derive(Clone, Copy)]
-enum RconLabel {
-    Title,
-    Connecting,
-    Sending,
-    Connected,
-    Disconnected,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Field {
     Address,
     Port,
     Password,
-    Connect,
-    Disconnect,
-    RawCommand,
-    Send,
-    Ping,
-    Status,
-    Help,
-    Clients,
-    RefreshInventory,
-    GiveItem,
-    Item,
-    CountLevel,
+    Raw,
+    DefIndex,
+    Count,
+    Level,
+    Quality,
+    Rarity,
+    Name,
     Paint,
-    SeedWearStatTrak,
     Seed,
     Wear,
     StatTrak,
-    Give,
-    RemoveItem,
-    ItemId,
-    Remove,
-    LastResponse,
-    Log,
-    SelectItem,
-    SelectPaintKit,
+    RemoveId,
+    Limit,
+    Query,
+    InfoId,
 }
 
-fn label(state: &CsgoInventoryEditor, label: RconLabel) -> &'static str {
-    let zh = crate::ui::is_chinese(&state.current_language);
-    match (zh, label) {
-        (_, RconLabel::Title) => "RCON",
-        (true, RconLabel::Connecting) => "\u{6b63}\u{5728}\u{8fde}\u{63a5}...",
-        (false, RconLabel::Connecting) => "Connecting...",
-        (true, RconLabel::Sending) => "\u{6b63}\u{5728}\u{53d1}\u{9001}\u{547d}\u{4ee4}...",
-        (false, RconLabel::Sending) => "Sending command...",
-        (true, RconLabel::Connected) => {
-            "\u{5df2}\u{8fde}\u{63a5}\u{3002}\u{79bb}\u{7ebf}\u{6587}\u{4ef6}\u{4e3a}\u{53ea}\u{8bfb}\u{3002}"
+#[derive(Debug, Clone, Copy)]
+pub enum InventoryOperation {
+    List,
+    Find,
+    Info,
+    InfoFor(u64),
+    Save,
+}
+
+#[derive(Default)]
+pub struct RconForm {
+    values: std::collections::BTreeMap<Field, String>,
+    log: bool,
+}
+
+impl RconForm {
+    fn value<'a>(&'a self, field: Field, fallback: &'a str) -> &'a str {
+        self.values
+            .get(&field)
+            .map(String::as_str)
+            .unwrap_or(fallback)
+    }
+
+    pub fn picker_applied(&mut self, purpose: SelectWindowPurpose) {
+        match purpose {
+            SelectWindowPurpose::RconItemDef => {
+                for field in [Field::DefIndex, Field::Paint, Field::Rarity] {
+                    self.values.remove(&field);
+                }
+            }
+            SelectWindowPurpose::RconPaintKit => {
+                self.values.remove(&Field::Paint);
+                self.values.remove(&Field::Rarity);
+            }
+            _ => {}
         }
-        (false, RconLabel::Connected) => "Connected. Offline files are read-only.",
-        (true, RconLabel::Disconnected) => {
-            "\u{672a}\u{8fde}\u{63a5}\u{3002}\u{53ef}\u{4ee5}\u{8fdb}\u{884c}\u{79bb}\u{7ebf}\u{7f16}\u{8f91}\u{3002}"
-        }
-        (false, RconLabel::Disconnected) => "Disconnected. Offline editing is available.",
-        (true, RconLabel::Address) => "\u{5730}\u{5740}:",
-        (false, RconLabel::Address) => "Address:",
-        (true, RconLabel::Port) => "\u{7aef}\u{53e3}:",
-        (false, RconLabel::Port) => "Port:",
-        (true, RconLabel::Password) => "\u{5bc6}\u{7801}:",
-        (false, RconLabel::Password) => "Password:",
-        (true, RconLabel::Connect) => "\u{8fde}\u{63a5}",
-        (false, RconLabel::Connect) => "Connect",
-        (true, RconLabel::Disconnect) => "\u{65ad}\u{5f00}",
-        (false, RconLabel::Disconnect) => "Disconnect",
-        (true, RconLabel::RawCommand) => "\u{539f}\u{59cb}\u{547d}\u{4ee4}",
-        (false, RconLabel::RawCommand) => "Raw command",
-        (true, RconLabel::Send) => "\u{53d1}\u{9001}",
-        (false, RconLabel::Send) => "Send",
-        (_, RconLabel::Ping) => "Ping",
-        (true, RconLabel::Status) => "\u{72b6}\u{6001}",
-        (false, RconLabel::Status) => "Status",
-        (true, RconLabel::Help) => "\u{5e2e}\u{52a9}",
-        (false, RconLabel::Help) => "Help",
-        (true, RconLabel::Clients) => "\u{5ba2}\u{6237}\u{7aef}",
-        (false, RconLabel::Clients) => "Clients",
-        (true, RconLabel::RefreshInventory) => "\u{5237}\u{65b0}\u{5e93}\u{5b58}",
-        (false, RconLabel::RefreshInventory) => "Refresh Inventory",
-        (true, RconLabel::GiveItem) => "\u{53d1}\u{9001}\u{7269}\u{54c1}",
-        (false, RconLabel::GiveItem) => "Give Item",
-        (true, RconLabel::Item) => "\u{7269}\u{54c1}:",
-        (false, RconLabel::Item) => "Item:",
-        (true, RconLabel::CountLevel) => "\u{6570}\u{91cf} / \u{7b49}\u{7ea7}:",
-        (false, RconLabel::CountLevel) => "Count / Level:",
-        (true, RconLabel::Paint) => "\u{6d82}\u{88c5}:",
-        (false, RconLabel::Paint) => "Paint:",
-        (true, RconLabel::SeedWearStatTrak) => "\u{6a21}\u{677f} / \u{78e8}\u{635f} / StatTrak:",
-        (false, RconLabel::SeedWearStatTrak) => "Seed / Wear / StatTrak:",
-        (true, RconLabel::Seed) => "\u{6a21}\u{677f}",
-        (false, RconLabel::Seed) => "Seed",
-        (true, RconLabel::Wear) => "\u{78e8}\u{635f}",
-        (false, RconLabel::Wear) => "Wear",
-        (_, RconLabel::StatTrak) => "StatTrak",
-        (true, RconLabel::Give) => "\u{53d1}\u{9001}\u{7269}\u{54c1}",
-        (false, RconLabel::Give) => "Give",
-        (true, RconLabel::RemoveItem) => "\u{79fb}\u{9664}\u{7269}\u{54c1}",
-        (false, RconLabel::RemoveItem) => "Remove Item",
-        (true, RconLabel::ItemId) => "\u{7269}\u{54c1} ID",
-        (false, RconLabel::ItemId) => "Item ID",
-        (true, RconLabel::Remove) => "\u{79fb}\u{9664}",
-        (false, RconLabel::Remove) => "Remove",
-        (true, RconLabel::LastResponse) => "\u{6700}\u{540e}\u{54cd}\u{5e94}",
-        (false, RconLabel::LastResponse) => "Last Response",
-        (true, RconLabel::Log) => "\u{65e5}\u{5fd7}",
-        (false, RconLabel::Log) => "Log",
-        (true, RconLabel::SelectItem) => "\u{9009}\u{62e9}\u{7269}\u{54c1}",
-        (false, RconLabel::SelectItem) => "Select Item",
-        (true, RconLabel::SelectPaintKit) => "\u{9009}\u{62e9}\u{6d82}\u{88c5}",
-        (false, RconLabel::SelectPaintKit) => "Select Paint Kit",
+    }
+
+    fn number<T: std::str::FromStr>(
+        &self,
+        field: Field,
+        fallback: &str,
+        key: &str,
+    ) -> Result<T, String> {
+        self.value(field, fallback)
+            .trim()
+            .parse()
+            .map_err(|_| format!("{} {}", tr!("invalid-value"), tr!(key)))
     }
 }
 
-fn draw_status(
-    ui: &mut egui::Ui,
-    state: &CsgoInventoryEditor,
-    connected: bool,
-    connecting: bool,
-    sending: bool,
-) {
-    let status = if connecting {
-        label(state, RconLabel::Connecting)
-    } else if sending {
-        label(state, RconLabel::Sending)
-    } else if connected {
-        label(state, RconLabel::Connected)
-    } else {
-        label(state, RconLabel::Disconnected)
+pub fn view<'a>(state: &'a CsgoInventoryEditor, form: &'a RconForm) -> Element<'a, RconMessage> {
+    use Field::*;
+    let ui = &state.rcon_ui;
+    let connected = state.is_live_rcon();
+    let connecting = state.is_connecting_rcon();
+    let busy = state.is_sending_rcon_command();
+    let editable = !connected && !connecting;
+    let send = connected && !busy;
+    let port = ui.port.to_string();
+    let input = |key: &str, field, value: &str, active: bool| {
+        let mut input = text_input(&tr!(key), form.value(field, value))
+            .on_input_maybe(active.then_some(move |value| RconMessage::Input(field, value)));
+        if matches!(field, Password) {
+            input = input.secure(true);
+        }
+        input
     };
-    ui.label(status);
-}
-
-fn draw_connection(
-    ui: &mut egui::Ui,
-    state: &mut CsgoInventoryEditor,
-    connected: bool,
-    connecting: bool,
-    sending: bool,
-    actions: &mut RconPageActions,
-) {
-    ui.add_enabled_ui(!connected && !connecting, |ui| {
-        egui::Grid::new("rcon_connection_grid")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(label(state, RconLabel::Address));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.rcon_ui.address)
-                        .desired_width(ui.available_width().min(420.0)),
-                );
-                ui.end_row();
-
-                ui.label(label(state, RconLabel::Port));
-                ui.add(egui::DragValue::new(&mut state.rcon_ui.port).range(1..=65535));
-                ui.end_row();
-
-                ui.label(label(state, RconLabel::Password));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.rcon_ui.password)
-                        .password(true)
-                        .desired_width(ui.available_width().min(420.0)),
-                );
-                ui.end_row();
-            });
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(
-                !connected && !connecting,
-                egui::Button::new(label(state, RconLabel::Connect)),
-            )
-            .clicked()
-        {
-            actions.connect = true;
-        }
-        if ui
-            .add_enabled(
-                connected || connecting || sending,
-                egui::Button::new(label(state, RconLabel::Disconnect)),
-            )
-            .clicked()
-        {
-            actions.disconnect = true;
-        }
-        if connecting || sending {
-            ui.spinner();
-        }
-    });
-}
-
-fn draw_raw_command(
-    ui: &mut egui::Ui,
-    state: &mut CsgoInventoryEditor,
-    can_send: bool,
-    actions: &mut RconPageActions,
-) {
-    ui.label(label(state, RconLabel::RawCommand));
-    ui.horizontal(|ui| {
-        let input_width = (ui.available_width() - 72.0).max(160.0);
-        ui.add_enabled(
-            can_send,
-            egui::TextEdit::singleline(&mut state.rcon_ui.command_input).desired_width(input_width),
-        );
-        if ui
-            .add_enabled(can_send, egui::Button::new(label(state, RconLabel::Send)))
-            .clicked()
-        {
-            actions.send_raw = true;
-        }
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        for (label, command) in [
-            (label(state, RconLabel::Ping), "ping"),
-            (label(state, RconLabel::Status), "status"),
-            (label(state, RconLabel::Help), "help"),
-            (label(state, RconLabel::Clients), "clients"),
-            (
-                label(state, RconLabel::RefreshInventory),
-                "refresh_inventory",
+    let action = |key: &str, message, active: bool| {
+        button(text(tr!(key))).on_press_maybe(active.then_some(message))
+    };
+    let connection = row![
+        input("rcon-address", Address, &ui.address, editable),
+        input("rcon-port", Port, &port, editable).width(86),
+        input("rcon-password", Password, &ui.password, editable),
+        action("rcon-connect", RconMessage::Connect, editable),
+        action(
+            "rcon-disconnect",
+            RconMessage::Disconnect,
+            connected || connecting
+        ),
+    ]
+    .spacing(8);
+    let mut content = column![
+        text(tr!(if connecting {
+            "rcon-connecting"
+        } else if connected {
+            "rcon-status-connected"
+        } else {
+            "rcon-status-disconnected"
+        })),
+        connection,
+        rule::horizontal(1),
+        text(tr!("rcon-inventory-title")).size(19),
+        row![
+            input("rcon-list-limit", Limit, "", send).width(125),
+            action(
+                "rcon-list-items",
+                RconMessage::Inventory(InventoryOperation::List),
+                send
             ),
-        ] {
-            if ui.add_enabled(can_send, egui::Button::new(label)).clicked() {
-                actions.quick_command = Some(command);
+            input("rcon-find-placeholder", Query, "", send),
+            action(
+                "rcon-find-item",
+                RconMessage::Inventory(InventoryOperation::Find),
+                send
+            ),
+        ]
+        .spacing(8),
+        row![
+            input("rcon-full-item-id", InfoId, "", send),
+            action(
+                "rcon-item-info",
+                RconMessage::Inventory(InventoryOperation::Info),
+                send
+            ),
+            action(
+                "rcon-save-inventory",
+                RconMessage::Inventory(InventoryOperation::Save),
+                send
+            ),
+        ]
+        .spacing(8),
+    ]
+    .spacing(10)
+    .padding([2, 10]);
+    if let Some(result) = &ui.inventory_response {
+        let mut summary = column![].spacing(4);
+        match result {
+            InventoryResponse::Items(items) => {
+                summary = summary.push(text(format!(
+                    "{} / {}{}",
+                    items.items.len(),
+                    items.total,
+                    if items.truncated { " …" } else { "" }
+                )));
+                for item in &items.items {
+                    summary = summary.push(
+                        row![
+                            text(format!("{} · {} · {}", item.id, item.def_index, item.name))
+                                .width(Fill),
+                            action(
+                                "rcon-item-info",
+                                RconMessage::Inventory(InventoryOperation::InfoFor(item.id)),
+                                send
+                            ),
+                        ]
+                        .spacing(8),
+                    );
+                }
+            }
+            InventoryResponse::Item(details) => {
+                summary = summary.push(text(format!(
+                    "{} · {} · {}",
+                    details.item.id, details.item.def_index, details.item.name
+                )));
+                for (id, value) in &details.attributes {
+                    summary = summary.push(text(format!("{id} · {value}")).size(14));
+                }
+            }
+            InventoryResponse::Saved => summary = summary.push(text(tr!("rcon-inventory-saved"))),
+        }
+        content = content.push(scrollable(summary).height(145));
+    }
+    content = content.push(rule::horizontal(1));
+    let name = state.data_provider.get_item_display_name(ui.give_def_index);
+
+    let raw = input("rcon-raw-command", Raw, &ui.command_input, send)
+        .on_submit_maybe(send.then_some(RconMessage::Raw));
+    let report = if busy {
+        tr!("rcon-sending")
+    } else {
+        ui.last_response.clone()
+    };
+    content = content.extend([
+        text(tr!("rcon-give-item")).size(19).into(),
+        row![
+            input(
+                "rcon-defindex",
+                DefIndex,
+                &ui.give_def_index.to_string(),
+                send
+            )
+            .width(100),
+            text(name).width(Fill),
+            action(
+                "btn-select",
+                RconMessage::Select(SelectWindowPurpose::RconItemDef),
+                send
+            )
+        ]
+        .spacing(8)
+        .into(),
+        row![
+            label_input(
+                "rcon-count",
+                input("rcon-count", Count, &ui.give_count.to_string(), send)
+            ),
+            label_input(
+                "level",
+                input("level", Level, &ui.give_level.to_string(), send)
+            ),
+            label_input(
+                "quality-id",
+                named_choice(
+                    form,
+                    Quality,
+                    ui.give_quality,
+                    state.get_cached_quality_names(),
+                    is_valid_quality,
+                    send
+                )
+            ),
+            label_input(
+                "rarity",
+                named_choice(
+                    form,
+                    Rarity,
+                    ui.give_rarity,
+                    state.get_cached_rarity_names(),
+                    is_valid_rarity,
+                    send
+                )
+            ),
+        ]
+        .spacing(8)
+        .into(),
+        row![
+            input("custom-name", Name, &ui.give_custom_name, send),
+            input("rcon-paint", Paint, &ui.give_paint, send).width(95),
+            action(
+                "select-paintkit",
+                RconMessage::Select(SelectWindowPurpose::RconPaintKit),
+                send
+            ),
+        ]
+        .spacing(8)
+        .into(),
+        row![
+            input("rcon-seed", Seed, &ui.give_seed, send),
+            input("rcon-wear", Wear, &ui.give_wear, send),
+            input("rcon-stattrak", StatTrak, &ui.give_stattrak, send),
+            action("rcon-give", RconMessage::Give, send),
+        ]
+        .spacing(8)
+        .into(),
+        row![
+            input("rcon-full-item-id", RemoveId, &ui.remove_item_id, send),
+            action("rcon-remove-item", RconMessage::Remove, send)
+        ]
+        .spacing(8)
+        .into(),
+        rule::horizontal(1).into(),
+        row![raw, action("rcon-send", RconMessage::Raw, send)]
+            .spacing(8)
+            .into(),
+        row([
+            ("rcon-ping", "ping"),
+            ("rcon-status", "status"),
+            ("rcon-help", "help"),
+            ("rcon-clients", "clients"),
+            ("rcon-refresh-inventory", "refresh_inventory"),
+        ]
+        .into_iter()
+        .map(|(label, command)| action(label, RconMessage::Quick(command), send).into()))
+        .spacing(8)
+        .into(),
+        text(tr!("rcon-last-response")).size(19).into(),
+        text(report).size(14).into(),
+        action("rcon-log", RconMessage::ToggleLog, true).into(),
+    ]);
+    if form.log {
+        for entry in &ui.log {
+            content = content.push(text(entry).size(14));
+        }
+    }
+    scrollable(content).height(Fill).into()
+}
+
+#[derive(Clone, PartialEq)]
+struct NumericChoice(u32, String);
+
+impl std::fmt::Display for NumericChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.0, self.1)
+    }
+}
+
+fn named_choice<'a>(
+    form: &RconForm,
+    field: Field,
+    fallback: u32,
+    names: &[(u32, String)],
+    valid: fn(u32) -> bool,
+    active: bool,
+) -> Element<'a, RconMessage> {
+    let fallback = fallback.to_string();
+    let value = form.value(field, &fallback);
+    if names.is_empty() {
+        return text_input("", value)
+            .on_input_maybe(active.then_some(move |value| RconMessage::Input(field, value)))
+            .into();
+    }
+    let mut choices: Vec<_> = (0..=99)
+        .filter(|&value| valid(value))
+        .map(|value| {
+            let label = names
+                .iter()
+                .find(|(id, _)| *id == value)
+                .map(|(_, label)| label.clone())
+                .unwrap_or_else(|| tr!("unknown-value"));
+            NumericChoice(value, label)
+        })
+        .collect();
+    let selected = value.parse::<u32>().ok().map(|number| {
+        choices
+            .iter()
+            .find(|choice| choice.0 == number)
+            .cloned()
+            .unwrap_or_else(|| {
+                let choice = NumericChoice(number, tr!("unknown-value"));
+                choices.insert(0, choice.clone());
+                choice
+            })
+    });
+    if !active {
+        return text(
+            selected
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+        )
+        .into();
+    }
+    pick_list(choices, selected, move |choice| {
+        RconMessage::Input(field, choice.0.to_string())
+    })
+    .width(Fill)
+    .into()
+}
+
+fn label_input<'a>(
+    label: &str,
+    value: impl Into<Element<'a, RconMessage>>,
+) -> Element<'a, RconMessage> {
+    column![text(tr!(label)).size(14), value.into()]
+        .spacing(4)
+        .width(Fill)
+        .into()
+}
+
+pub fn update(state: &mut CsgoInventoryEditor, form: &mut RconForm, message: RconMessage) {
+    use RconMessage::*;
+    match message {
+        Input(field, value) => {
+            form.values.insert(field, value);
+        }
+        ToggleLog => form.log = !form.log,
+        Disconnect => state.disconnect_rcon(),
+        Connect if !state.is_live_rcon() && !state.is_connecting_rcon() => {
+            match form.number::<u16>(Field::Port, &state.rcon_ui.port.to_string(), "rcon-port") {
+                Ok(port) if port > 0 => {
+                    state.rcon_ui.port = port;
+                    state.rcon_ui.address = form
+                        .value(Field::Address, &state.rcon_ui.address)
+                        .trim()
+                        .into();
+                    state.rcon_ui.password =
+                        form.value(Field::Password, &state.rcon_ui.password).into();
+                    state.connect_rcon();
+                }
+                _ => state.status_message = Some(tr!("config-rcon-port-invalid")),
             }
         }
-    });
-}
-
-fn draw_give_item(
-    ui: &mut egui::Ui,
-    state: &mut CsgoInventoryEditor,
-    can_send: bool,
-    actions: &mut RconPageActions,
-) {
-    ui.label(label(state, RconLabel::GiveItem));
-    ui.add_enabled_ui(can_send, |ui| {
-        egui::Grid::new("rcon_give_grid")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .show(ui, |ui| {
-                ui.label(label(state, RconLabel::Item));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(selected_item_label(state));
-                    if ui.button(tr!("btn-select")).clicked() {
-                        actions.select_item = true;
+        message if state.is_live_rcon() && !state.is_sending_rcon_command() => {
+            state.status_message = None;
+            let result = match message {
+                Raw => Ok(form
+                    .value(Field::Raw, &state.rcon_ui.command_input)
+                    .to_owned()),
+                Quick(command) => Ok(command.into()),
+                Give => manual_give(state, form),
+                Remove => form
+                    .number::<u64>(
+                        Field::RemoveId,
+                        &state.rcon_ui.remove_item_id,
+                        "rcon-item-id",
+                    )
+                    .map(|id| format!("remove_item {id}")),
+                Inventory(operation) => {
+                    match inventory_request(form, operation) {
+                        Ok(command) => state.send_inventory_rcon(command),
+                        Err(error) => state.status_message = Some(error),
                     }
-                });
-                ui.end_row();
-
-                ui.label(label(state, RconLabel::CountLevel));
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(egui::DragValue::new(&mut state.rcon_ui.give_count).range(1..=100));
-                    ui.label(tr!("level"));
-                    ui.add(egui::DragValue::new(&mut state.rcon_ui.give_level).range(0..=100));
-                });
-                ui.end_row();
-
-                ui.label(tr!("quality-id"));
-                draw_quality_combo(ui, state);
-                ui.end_row();
-
-                ui.label(tr!("rarity"));
-                draw_rarity_combo(ui, state);
-                ui.end_row();
-
-                ui.label(tr!("custom-name"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.rcon_ui.give_custom_name)
-                        .desired_width(ui.available_width().min(520.0)),
-                );
-                ui.end_row();
-
-                ui.label(label(state, RconLabel::Paint));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(selected_paint_label(state));
-                    if ui.button(tr!("btn-select")).clicked() {
-                        actions.select_paint = true;
-                    }
-                });
-                ui.end_row();
-
-                ui.label(label(state, RconLabel::SeedWearStatTrak));
-                ui.horizontal_wrapped(|ui| {
-                    labeled_text(
-                        ui,
-                        label(state, RconLabel::Seed),
-                        &mut state.rcon_ui.give_seed,
-                    );
-                    labeled_text(
-                        ui,
-                        label(state, RconLabel::Wear),
-                        &mut state.rcon_ui.give_wear,
-                    );
-                    labeled_text(
-                        ui,
-                        label(state, RconLabel::StatTrak),
-                        &mut state.rcon_ui.give_stattrak,
-                    );
-                });
-                ui.end_row();
-            });
-
-        if ui.button(label(state, RconLabel::Give)).clicked() {
-            actions.send_give = true;
-        }
-    });
-}
-
-fn draw_quality_combo(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    let qualities = state.get_cached_quality_names().to_vec();
-    crate::ui::draw_named_combo(
-        ui,
-        "rcon_quality_combo",
-        &qualities,
-        &mut state.rcon_ui.give_quality,
-        false,
-        Some(ui.available_width().min(320.0)),
-    );
-}
-
-fn draw_rarity_combo(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    let rarities = state.get_cached_rarity_names().to_vec();
-    crate::ui::draw_named_combo(
-        ui,
-        "rcon_rarity_combo",
-        &rarities,
-        &mut state.rcon_ui.give_rarity,
-        false,
-        Some(ui.available_width().min(320.0)),
-    );
-}
-
-fn labeled_text(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    ui.label(format!("{}:", label));
-    ui.add(egui::TextEdit::singleline(value).desired_width(120.0));
-}
-
-fn draw_remove_item(
-    ui: &mut egui::Ui,
-    state: &mut CsgoInventoryEditor,
-    can_send: bool,
-    actions: &mut RconPageActions,
-) {
-    ui.label(label(state, RconLabel::RemoveItem));
-    let item_id_hint = label(state, RconLabel::ItemId);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_enabled(
-            can_send,
-            egui::TextEdit::singleline(&mut state.rcon_ui.remove_item_id)
-                .hint_text(item_id_hint)
-                .desired_width(ui.available_width().min(420.0)),
-        );
-        if ui
-            .add_enabled(can_send, egui::Button::new(label(state, RconLabel::Remove)))
-            .clicked()
-        {
-            actions.remove = true;
-        }
-    });
-}
-
-fn draw_response_and_log(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    ui.label(label(state, RconLabel::LastResponse));
-    ui.monospace(&state.rcon_ui.last_response);
-    ui.separator();
-
-    egui::CollapsingHeader::new(label(state, RconLabel::Log))
-        .default_open(false)
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(180.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &state.rcon_ui.log {
-                        ui.monospace(line);
-                    }
-                });
-        });
-}
-
-fn handle_actions(state: &mut CsgoInventoryEditor, actions: RconPageActions) {
-    if actions.connect {
-        state.connect_rcon();
-    }
-    if actions.disconnect {
-        state.disconnect_rcon();
-    }
-    if actions.select_item {
-        let items = state.create_item_select_list();
-        state.open_select_window(
-            SelectWindowPurpose::RconItemDef,
-            label(state, RconLabel::SelectItem).to_string(),
-            tr!("header-item-id").to_string(),
-            tr!("header-item-name").to_string(),
-            items,
-        );
-    }
-    if actions.select_paint {
-        let items = state.create_skin_select_list_for_weapon(state.rcon_ui.give_def_index);
-        state.open_select_window(
-            SelectWindowPurpose::RconPaintKit,
-            label(state, RconLabel::SelectPaintKit).to_string(),
-            tr!("header-paintkit-id").to_string(),
-            tr!("header-paintkit-name").to_string(),
-            items,
-        );
-    }
-    if actions.send_raw {
-        let command = state.rcon_ui.command_input.clone();
-        state.send_rcon_command(&command);
-    }
-    if let Some(command) = actions.quick_command {
-        state.send_rcon_command(command);
-    }
-    if actions.send_give {
-        match build_manual_give_command(state) {
-            Ok(command) => state.send_rcon_command(&command),
-            Err(e) => state.push_rcon_log(format!("ERR {}", e)),
-        }
-    }
-    if actions.remove {
-        match state.rcon_ui.remove_item_id.trim().parse::<u64>() {
-            Ok(item_id) => {
-                let command = crate::rcon::commands::build_remove_item_command(item_id);
-                state.send_rcon_command(&command);
+                    return;
+                }
+                Select(purpose) => {
+                    select(state, form, purpose);
+                    return;
+                }
+                _ => return,
+            };
+            match result {
+                Ok(command) => state.send_rcon_command(&command),
+                Err(error) => state.status_message = Some(error),
             }
-            Err(_) => state.push_rcon_log("ERR invalid item id".to_string()),
+        }
+        _ => {}
+    }
+}
+
+fn select(state: &mut CsgoInventoryEditor, form: &RconForm, purpose: SelectWindowPurpose) {
+    let (title, header, label, options) = match purpose {
+        SelectWindowPurpose::RconItemDef => (
+            "select-item",
+            "header-item-id",
+            "header-item-name",
+            state.create_item_select_list(),
+        ),
+        SelectWindowPurpose::RconPaintKit => {
+            let result = form.number::<u32>(
+                Field::DefIndex,
+                &state.rcon_ui.give_def_index.to_string(),
+                "rcon-defindex",
+            );
+            let Some(def) = state.record_result(result, "select paint kit") else {
+                return;
+            };
+            state.rcon_ui.give_def_index = def;
+            (
+                "select-paintkit",
+                "header-paintkit-id",
+                "header-paintkit-name",
+                state.create_skin_select_list_for_weapon(def),
+            )
+        }
+        _ => return,
+    };
+    state.open_select_window(purpose, tr!(title), tr!(header), tr!(label), options);
+}
+
+fn inventory_request(
+    form: &RconForm,
+    operation: InventoryOperation,
+) -> Result<InventoryCommand, String> {
+    Ok(match operation {
+        InventoryOperation::List => {
+            let limit = form.value(Field::Limit, "");
+            let limit = if limit.trim().is_empty() {
+                None
+            } else {
+                Some(form.number(Field::Limit, "", "rcon-list-limit")?)
+            };
+            InventoryCommand::List { limit }
+        }
+        InventoryOperation::Find => InventoryCommand::Find {
+            query: form.value(Field::Query, "").trim().into(),
+        },
+        InventoryOperation::Info => InventoryCommand::Info {
+            item_id: form.number(Field::InfoId, "", "rcon-full-item-id")?,
+        },
+        InventoryOperation::InfoFor(item_id) => InventoryCommand::Info { item_id },
+        InventoryOperation::Save => InventoryCommand::Save,
+    })
+}
+
+fn manual_give(state: &CsgoInventoryEditor, form: &RconForm) -> Result<String, String> {
+    use Field::*;
+    let ui = &state.rcon_ui;
+    let def_index = form.number(DefIndex, &ui.give_def_index.to_string(), "rcon-defindex")?;
+    let count = form.number(Count, &ui.give_count.to_string(), "rcon-count")?;
+    let mut item = crate::app::ItemTemplate::Empty.create_item(0, def_index);
+    item.level = form.number(Level, &ui.give_level.to_string(), "level")?;
+    item.quality = form.number(Quality, &ui.give_quality.to_string(), "quality-id")?;
+    item.rarity = form.number(Rarity, &ui.give_rarity.to_string(), "rarity")?;
+    item.custom_name = Some(form.value(Name, &ui.give_custom_name).to_owned());
+    for (field, fallback, attribute) in [
+        (Paint, &ui.give_paint, ItemAttribute::SkinPaintIndex),
+        (Seed, &ui.give_seed, ItemAttribute::SkinPaintSeed),
+        (Wear, &ui.give_wear, ItemAttribute::SkinPaintWear),
+        (StatTrak, &ui.give_stattrak, ItemAttribute::StatTrakCount),
+    ] {
+        let value = form.value(field, fallback).trim();
+        if !value.is_empty() {
+            item.attributes.insert(attribute.id(), value.into());
         }
     }
-}
-
-fn selected_item_label(state: &CsgoInventoryEditor) -> String {
-    let name = state
-        .items_game
-        .get_item_display_name(state.rcon_ui.give_def_index, &state.translations);
-    format!("{} ({})", name, state.rcon_ui.give_def_index)
-}
-
-fn selected_paint_label(state: &CsgoInventoryEditor) -> String {
-    if state.rcon_ui.give_paint.trim().is_empty() {
-        return "-".to_string();
-    }
-    get_attribute_value_display_name(
-        crate::inventory::ItemAttribute::SkinPaintIndex.id(),
-        &state.rcon_ui.give_paint,
-        &state.items_game,
-        &state.translations,
-    )
-}
-
-fn build_manual_give_command(state: &CsgoInventoryEditor) -> Result<String, String> {
-    use crate::rcon::commands::{COUNT_MAX, is_valid_quality, is_valid_rarity};
-
-    let count = state.rcon_ui.give_count;
-    if !(1..=COUNT_MAX).contains(&count) {
-        return Err(format!("count must be between 1 and {COUNT_MAX}"));
-    }
-    if !is_valid_quality(state.rcon_ui.give_quality) {
-        return Err(format!(
-            "quality {} is out of range (csgo_gc accepts 0..={})",
-            state.rcon_ui.give_quality,
-            crate::rcon::commands::QUALITY_MAX
-        ));
-    }
-    if !is_valid_rarity(state.rcon_ui.give_rarity) {
-        return Err(format!(
-            "rarity {} is out of range (csgo_gc accepts 0..={} or {})",
-            state.rcon_ui.give_rarity,
-            crate::rcon::commands::RARITY_MAX,
-            crate::rcon::commands::RARITY_UNUSUAL
-        ));
-    }
-
-    let mut parts = vec![
-        "give_item".to_string(),
-        state.rcon_ui.give_def_index.to_string(),
-    ];
-    if count != 1 {
-        parts.push(count.to_string());
-    }
-    parts.push(format!("level={}", state.rcon_ui.give_level));
-    parts.push(format!("quality={}", state.rcon_ui.give_quality));
-    parts.push(format!("rarity={}", state.rcon_ui.give_rarity));
-
-    if !state.rcon_ui.give_custom_name.is_empty() {
-        parts.push(format!(
-            "name={}",
-            crate::rcon::commands::quote_value(&state.rcon_ui.give_custom_name)
-        ));
-    }
-    push_optional_u32(&mut parts, "paint", &state.rcon_ui.give_paint)?;
-    push_optional_u32(&mut parts, "seed", &state.rcon_ui.give_seed)?;
-    // csgo_gc parses `wear` with TryParseFloat01, so it must be within [0, 1].
-    push_optional_f32(&mut parts, "wear", &state.rcon_ui.give_wear)?;
-    push_optional_u32(&mut parts, "stattrak", &state.rcon_ui.give_stattrak)?;
-
-    Ok(parts.join(" "))
-}
-
-fn push_optional_u32(parts: &mut Vec<String>, key: &str, value: &str) -> Result<(), String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let parsed = trimmed
-        .parse::<u32>()
-        .map_err(|_| format!("invalid parameter {}", key))?;
-    parts.push(format!("{}={}", key, parsed));
-    Ok(())
-}
-
-fn push_optional_f32(parts: &mut Vec<String>, key: &str, value: &str) -> Result<(), String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(());
-    }
-    let parsed = trimmed
-        .parse::<f32>()
-        .map_err(|_| format!("invalid parameter {}", key))?;
-    if !parsed.is_finite() || !(0.0..=1.0).contains(&parsed) {
-        return Err(format!(
-            "{key} must be between 0 and 1, got {parsed} (csgo_gc rejects it)"
-        ));
-    }
-    parts.push(format!("{}={}", key, parsed));
-    Ok(())
+    build_give_item_command(&item, count)
 }

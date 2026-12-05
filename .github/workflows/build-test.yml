@@ -2,12 +2,17 @@ name: Build Test
 
 on:
   push:
-    branches: ["main"]
+    branches: ['**']
   pull_request:
-    branches: ["main"]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
 
 jobs:
   build:
@@ -15,48 +20,71 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - os: windows-2025
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
+            executable: csgo-inventory-editor.exe
+          - os: macos-15-intel
             target: x86_64-apple-darwin
-          - os: macos-latest
+            executable: csgo-inventory-editor
+          - os: macos-15
             target: aarch64-apple-darwin
-
+            executable: csgo-inventory-editor
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            executable: csgo-inventory-editor
     runs-on: ${{ matrix.os }}
 
     steps:
       - uses: actions/checkout@v6
-
-      - name: Cache cargo registry
-        uses: actions/cache@v5
         with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          persist-credentials: false
 
-      - name: Cache cargo index
-        uses: actions/cache@v5
+      - name: Install Linux development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libfontconfig1-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt --target ${{ matrix.target }} --no-self-update
+
+      - uses: actions/cache@v5
         with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ matrix.target }}-cargo-${{ hashFiles('Cargo.lock') }}
 
-      - name: Cache cargo build
-        uses: actions/cache@v5
-        with:
-          path: target
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Install Rust target (macOS)
-        if: runner.os == 'macOS'
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Check
-        run: cargo check --target ${{ matrix.target }}
+      - name: Check formatting
+        if: runner.os == 'Windows'
+        run: cargo fmt --all -- --check
 
       - name: Run tests
-        run: cargo test --target ${{ matrix.target }}
+        run: cargo test --locked --target ${{ matrix.target }}
 
-      - name: Clippy
-        run: cargo clippy --target ${{ matrix.target }} -- -D warnings
+      - name: Run Clippy
+        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
 
-      - name: Format check
-        run: cargo fmt -- --check
+      - name: Build release binary
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Package and verify portable ZIP
+        shell: bash
+        run: |
+          python scripts/package.py --target ${{ matrix.target }} \
+            --binary target/${{ matrix.target }}/release/${{ matrix.executable }}
+          python -m zipfile -t dist/csgo-inventory-editor-${{ matrix.target }}.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: csgo-inventory-editor-${{ matrix.target }}
+          path: dist/csgo-inventory-editor-${{ matrix.target }}.zip
+          if-no-files-found: error
+          compression-level: 0

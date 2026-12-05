@@ -1,323 +1,488 @@
-use eframe::egui;
-use egui_i18n::tr;
-
 use crate::app::{CsgoInventoryEditor, SettingsPage};
+use crate::settings::{MirrorSite, Theme};
+use crate::tr;
+use iced::widget::{
+    button, checkbox, column, container, pick_list, row, rule, scrollable, text, text_input,
+};
+use iced::{Alignment, Element, Fill};
+use std::fmt;
+use std::process::Command;
 
-pub fn draw_settings_page(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    let config_title = tr!("config-title");
-    let settings_title = tr!("settings-title");
-    let about_title = tr!("about-title");
+#[derive(Debug, Clone)]
+pub enum SettingsMessage {
+    Navigate(SettingsPage),
+    ConfigNumber(NumberField, String),
+    ConfigToggle(ToggleField, bool),
+    BindAddress(String),
+    Password(PasswordEdit),
+    SaveConfig,
+    Language(Language),
+    Theme(Theme),
+    Mirror(MirrorSite),
+    UpdateOnline,
+    OpenRepository,
+}
 
-    ui.horizontal(|ui| {
-        let pages = [
-            (SettingsPage::Config, config_title.as_str()),
-            (SettingsPage::Settings, settings_title.as_str()),
-            (SettingsPage::About, about_title.as_str()),
-        ];
+#[derive(Clone)]
+pub struct PasswordEdit(String);
 
-        for (page, label) in pages {
-            let is_selected = state.current_settings_page == page;
-            if ui.selectable_label(is_selected, label).clicked() {
-                state.current_settings_page = page;
-            }
-        }
-    });
-
-    ui.separator();
-
-    if let Some(message) = &state.status_message {
-        crate::ui::draw_status_message(ui, message);
-        ui.separator();
+impl fmt::Debug for PasswordEdit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PasswordEdit(..)")
     }
+}
 
-    match state.current_settings_page {
-        SettingsPage::Config => {
-            draw_config_page(ui, state);
-        }
-        SettingsPage::Settings => {
-            draw_settings_content(ui, state);
-        }
-        SettingsPage::About => {
-            draw_about_page(ui);
+#[derive(Debug, Clone, Copy)]
+pub enum NumberField {
+    AppId,
+    CompetitiveRank,
+    CompetitiveWins,
+    WingmanRank,
+    WingmanWins,
+    DangerZoneRank,
+    DangerZoneWins,
+    CommendFriendly,
+    CommendTeaching,
+    CommendLeader,
+    PlayerLevel,
+    PlayerXp,
+    RconPort,
+    LogOutput,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ToggleField {
+    VacBanned,
+    DestroyUsedItems,
+    ShowGcServersOnly,
+    RconEnabled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    English,
+    SimplifiedChinese,
+}
+
+impl Language {
+    fn code(self) -> &'static str {
+        match self {
+            Self::English => "en-US",
+            Self::SimplifiedChinese => "zh-Hans",
         }
     }
 }
 
-fn draw_config_page(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    let read_only = state.is_live_rcon();
-    let language = state.current_language.clone();
-    ui.vertical_centered(|ui| {
-        if read_only {
-            let message = crate::ui::rcon_readonly_message(&language);
-            ui.label(
-                egui::RichText::new(message).color(egui::Color32::YELLOW),
-            );
-            ui.add_space(8.0);
+impl fmt::Display for Language {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::English => "English",
+            Self::SimplifiedChinese => "简体中文",
+        })
+    }
+}
+
+pub fn view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
+    let tabs = row([
+        tab(state, SettingsPage::Config, "config-title"),
+        tab(state, SettingsPage::Settings, "settings-title"),
+        tab(state, SettingsPage::About, "about-title"),
+    ])
+    .spacing(8);
+    let content = match state.current_settings_page {
+        SettingsPage::Config => config_view(state),
+        SettingsPage::Settings => settings_view(state),
+        SettingsPage::About => about_view(),
+    };
+
+    column![tabs, rule::horizontal(1), content]
+        .spacing(12)
+        .width(Fill)
+        .height(Fill)
+        .into()
+}
+
+fn tab(
+    state: &CsgoInventoryEditor,
+    page: SettingsPage,
+    key: &str,
+) -> Element<'static, SettingsMessage> {
+    button(text(tr!(key)))
+        .style(if state.current_settings_page == page {
+            button::primary
+        } else {
+            button::secondary
+        })
+        .on_press(SettingsMessage::Navigate(page))
+        .into()
+}
+
+fn config_editable(state: &CsgoInventoryEditor) -> bool {
+    state.config.loaded_from_file && !state.is_live_rcon() && !state.is_connecting_rcon()
+}
+
+pub fn update(state: &mut CsgoInventoryEditor, msg: SettingsMessage) {
+    match msg {
+        SettingsMessage::Navigate(page) => state.current_settings_page = page,
+        SettingsMessage::Language(language) => {
+            if language.code() != state.current_language {
+                state.switch_language(language.code());
+            }
         }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_enabled_ui(!read_only, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(text(&language, "App ID 覆盖:", "App ID override:"));
-                    ui.add(egui::DragValue::new(&mut state.config.appid_override));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("competitive-rank"));
-                    ui.add(egui::DragValue::new(&mut state.config.competitive_rank));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("competitive-wins"));
-                    ui.add(egui::DragValue::new(&mut state.config.competitive_wins));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("wingman-rank"));
-                    ui.add(egui::DragValue::new(&mut state.config.wingman_rank));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("wingman-wins"));
-                    ui.add(egui::DragValue::new(&mut state.config.wingman_wins));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("dangerzone-rank"));
-                    ui.add(egui::DragValue::new(&mut state.config.dangerzone_rank));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("dangerzone-wins"));
-                    ui.add(egui::DragValue::new(&mut state.config.dangerzone_wins));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("vac-banned"));
-                    if ui.checkbox(&mut state.config.vac_banned, "").changed() {
-                        let result = state.save_config();
-                        state.record_result(result, "save config");
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("cmd-friendly"));
-                    ui.add(egui::DragValue::new(&mut state.config.cmd_friendly));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("cmd-teaching"));
-                    ui.add(egui::DragValue::new(&mut state.config.cmd_teaching));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("cmd-leader"));
-                    ui.add(egui::DragValue::new(&mut state.config.cmd_leader));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("player-level"));
-                    ui.add(egui::DragValue::new(&mut state.config.player_level));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("player-cur-xp"));
-                    ui.add(egui::DragValue::new(&mut state.config.player_cur_xp));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("destroy-used-items"));
-                    if ui
-                        .checkbox(&mut state.config.destroy_used_items, "")
-                        .changed()
-                    {
-                        let result = state.save_config();
-                        state.record_result(result, "save config");
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(tr!("show-csgo-gc-servers-only"));
-                    if ui
-                        .checkbox(&mut state.config.show_csgo_gc_servers_only, "")
-                        .changed()
-                    {
-                        let result = state.save_config();
-                        state.record_result(result, "save config");
-                    }
-                });
-                ui.separator();
-                ui.label(text(&language, "目标 GC RCON", "Target GC RCON"));
-                ui.horizontal(|ui| {
-                    ui.label(text(&language, "启用 RCON 监听:", "Enable RCON listener:"));
-                    if ui.checkbox(&mut state.config.rcon_enabled, "").changed() {
-                        let _ = state.save_config();
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label(text(&language, "绑定地址:", "Bind address:"));
-                    ui.text_edit_singleline(&mut state.config.rcon_bind_address);
-                });
-                ui.horizontal(|ui| {
-                    ui.label(text(&language, "端口:", "Port:"));
-                    ui.add(egui::DragValue::new(&mut state.config.rcon_port).range(1..=65535));
-                });
-                ui.horizontal(|ui| {
-                    ui.label(text(&language, "密码:", "Password:"));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.config.rcon_password)
-                            .password(true),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    ui.label(text(&language, "日志输出:", "Log output:"));
-                    ui.add(egui::DragValue::new(&mut state.config.log_output).range(0..=2));
-                });
-                ui.label(egui::RichText::new(text(
-                    &language,
-                    "csgo_gc 只在加载时读取此配置。修改 RCON 设置后需要重启或重新加载目标 GC。",
-                    "csgo_gc reads this configuration at load time. Restart or reload the target GC after changing RCON settings.",
-                ))
-                .color(egui::Color32::GRAY));
-            });
-        });
-
-        ui.add_space(16.0);
-
-        if ui
-            .add_enabled(!read_only, egui::Button::new(tr!("save-config")))
-            .clicked()
-        {
+        SettingsMessage::Theme(theme) => {
+            state.settings.theme = theme;
+            state.record_result(state.settings.save(), "save settings");
+        }
+        SettingsMessage::Mirror(site) => {
+            state.settings.mirror_site = site;
+            state.record_result(state.settings.save(), "save settings");
+        }
+        SettingsMessage::UpdateOnline if !state.is_loading_online => state.request_manual_update(),
+        SettingsMessage::OpenRepository => {
+            state.record_result(open_repository(), "open repository");
+        }
+        SettingsMessage::SaveConfig if config_editable(state) => {
+            if state.config.rcon_port == 0 {
+                state.status_message = Some(tr!("config-rcon-port-invalid"));
+                return;
+            }
             let result = state.save_config();
-            state.record_result(result, "save config");
+            if state.record_result(result, "save config").is_some() {
+                state.status_message = Some(tr!("config-saved"));
+            }
         }
-    });
-}
-
-fn text(language: &str, zh: &'static str, en: &'static str) -> &'static str {
-    if crate::ui::is_chinese(language) {
-        zh
-    } else {
-        en
+        SettingsMessage::ConfigNumber(field, value) if config_editable(state) => {
+            let value = if value.is_empty() {
+                0
+            } else if let Ok(value) = value.parse::<u32>() {
+                value
+            } else {
+                return;
+            };
+            let config = &mut state.config;
+            match field {
+                NumberField::AppId => config.appid_override = value,
+                NumberField::CompetitiveRank => config.competitive_rank = value,
+                NumberField::CompetitiveWins => config.competitive_wins = value,
+                NumberField::WingmanRank => config.wingman_rank = value,
+                NumberField::WingmanWins => config.wingman_wins = value,
+                NumberField::DangerZoneRank => config.dangerzone_rank = value,
+                NumberField::DangerZoneWins => config.dangerzone_wins = value,
+                NumberField::CommendFriendly => config.cmd_friendly = value,
+                NumberField::CommendTeaching => config.cmd_teaching = value,
+                NumberField::CommendLeader => config.cmd_leader = value,
+                NumberField::PlayerLevel => config.player_level = value,
+                NumberField::PlayerXp => config.player_cur_xp = value,
+                NumberField::RconPort => {
+                    if let Ok(port) = u16::try_from(value) {
+                        config.rcon_port = port;
+                    }
+                }
+                NumberField::LogOutput if value <= 2 => config.log_output = value,
+                NumberField::LogOutput => {}
+            }
+        }
+        SettingsMessage::ConfigToggle(field, value) if config_editable(state) => {
+            let config = &mut state.config;
+            match field {
+                ToggleField::VacBanned => config.vac_banned = value,
+                ToggleField::DestroyUsedItems => config.destroy_used_items = value,
+                ToggleField::ShowGcServersOnly => config.show_csgo_gc_servers_only = value,
+                ToggleField::RconEnabled => config.rcon_enabled = value,
+            }
+        }
+        SettingsMessage::BindAddress(value) if config_editable(state) => {
+            state.config.rcon_bind_address = value;
+        }
+        SettingsMessage::Password(value) if config_editable(state) => {
+            state.config.rcon_password = value.0;
+        }
+        _ => {}
     }
 }
 
-fn draw_settings_content(ui: &mut egui::Ui, state: &mut CsgoInventoryEditor) {
-    ui.vertical_centered(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(tr!("language-label"));
-            let current_lang_display = if state.current_language == "zh-Hans" {
-                "简体中文"
-            } else {
-                "English"
-            };
-            egui::ComboBox::from_id_salt("language_combo")
-                .selected_text(current_lang_display)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut state.current_language,
-                        "en-US".to_string(),
-                        "English",
-                    );
-                    ui.selectable_value(
-                        &mut state.current_language,
-                        "zh-Hans".to_string(),
-                        "简体中文",
-                    );
-                });
+fn config_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
+    let config = &state.config;
+    let editable = config_editable(state);
+    let number = |key, value, field| numeric_input(key, value, field, editable);
+    let toggle = |key, value, field| {
+        checkbox(value).label(tr!(key)).on_toggle_maybe(
+            editable.then_some(move |value| SettingsMessage::ConfigToggle(field, value)),
+        )
+    };
 
-            let current_lang = state.current_language.clone();
-            if ui.button(tr!("btn-switch")).clicked() {
-                state.switch_language(&current_lang);
-            }
-        });
+    let fields = column![
+        number("appid-override", config.appid_override, NumberField::AppId),
+        number(
+            "competitive-rank",
+            config.competitive_rank,
+            NumberField::CompetitiveRank
+        ),
+        number(
+            "competitive-wins",
+            config.competitive_wins,
+            NumberField::CompetitiveWins
+        ),
+        number(
+            "wingman-rank",
+            config.wingman_rank,
+            NumberField::WingmanRank
+        ),
+        number(
+            "wingman-wins",
+            config.wingman_wins,
+            NumberField::WingmanWins
+        ),
+        number(
+            "dangerzone-rank",
+            config.dangerzone_rank,
+            NumberField::DangerZoneRank
+        ),
+        number(
+            "dangerzone-wins",
+            config.dangerzone_wins,
+            NumberField::DangerZoneWins
+        ),
+        toggle("vac-banned", config.vac_banned, ToggleField::VacBanned),
+        number(
+            "cmd-friendly",
+            config.cmd_friendly,
+            NumberField::CommendFriendly
+        ),
+        number(
+            "cmd-teaching",
+            config.cmd_teaching,
+            NumberField::CommendTeaching
+        ),
+        number("cmd-leader", config.cmd_leader, NumberField::CommendLeader),
+        number(
+            "player-level",
+            config.player_level,
+            NumberField::PlayerLevel
+        ),
+        number("player-cur-xp", config.player_cur_xp, NumberField::PlayerXp),
+        toggle(
+            "destroy-used-items",
+            config.destroy_used_items,
+            ToggleField::DestroyUsedItems
+        ),
+        toggle(
+            "show-csgo-gc-servers-only",
+            config.show_csgo_gc_servers_only,
+            ToggleField::ShowGcServersOnly
+        ),
+        rule::horizontal(1),
+        text(tr!("config-rcon-title")).size(20),
+        toggle(
+            "config-rcon-enabled",
+            config.rcon_enabled,
+            ToggleField::RconEnabled
+        ),
+        form_row(
+            "config-rcon-bind-address",
+            text_input("", &config.rcon_bind_address)
+                .on_input_maybe(editable.then_some(SettingsMessage::BindAddress))
+                .into(),
+        ),
+        number(
+            "config-rcon-port",
+            u32::from(config.rcon_port),
+            NumberField::RconPort
+        ),
+        form_row(
+            "config-rcon-password",
+            text_input("", &config.rcon_password)
+                .secure(true)
+                .on_input_maybe(
+                    editable.then_some(|value| SettingsMessage::Password(PasswordEdit(value)))
+                )
+                .into(),
+        ),
+        number(
+            "config-log-output",
+            config.log_output,
+            NumberField::LogOutput
+        ),
+        text(tr!("config-rcon-restart-note")),
+    ]
+    .spacing(9)
+    .padding([4, 16])
+    .max_width(700);
 
-        ui.horizontal(|ui| {
-            ui.label(tr!("settings-theme"));
-            let theme_display = match state.settings.theme {
-                crate::settings::Theme::Light => tr!("theme-light"),
-                crate::settings::Theme::Dark => tr!("theme-dark"),
-                crate::settings::Theme::System => tr!("theme-system"),
-            };
-            egui::ComboBox::from_id_salt("theme_combo")
-                .selected_text(theme_display)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut state.settings.theme,
-                        crate::settings::Theme::Light,
-                        tr!("theme-light"),
-                    );
-                    ui.selectable_value(
-                        &mut state.settings.theme,
-                        crate::settings::Theme::Dark,
-                        tr!("theme-dark"),
-                    );
-                    ui.selectable_value(
-                        &mut state.settings.theme,
-                        crate::settings::Theme::System,
-                        tr!("theme-system"),
-                    );
-                });
-
-            if ui.button(tr!("btn-switch")).clicked() {
-                let result = state.settings.save();
-                state.record_result(result, "save settings");
-            }
-        });
-
-        ui.separator();
-        // Online data section
-        ui.label(tr!("settings-online-data"));
-
-        ui.horizontal(|ui| {
-            ui.label(tr!("settings-mirror-site"));
-            let mirror_display = state.settings.mirror_site.display_name();
-            egui::ComboBox::from_id_salt("mirror_combo")
-                .selected_text(mirror_display)
-                .show_ui(ui, |ui| {
-                    for mirror in crate::settings::MirrorSite::all() {
-                        ui.selectable_value(
-                            &mut state.settings.mirror_site,
-                            *mirror,
-                            mirror.display_name(),
-                        );
-                    }
-                });
-
-            if ui.button(tr!("btn-switch")).clicked() {
-                let result = state.settings.save();
-                state.record_result(result, "save settings");
-            }
-        });
-
-        ui.horizontal(|ui| {
-            ui.label(tr!("settings-last-update"));
-            if let Some(ref timestamp) = state.settings.last_online_update {
-                ui.label(timestamp);
-            } else {
-                ui.label(tr!("settings-never-updated"));
-            }
-        });
-
-        ui.horizontal(|ui| {
-            let button = ui.add_enabled(
-                !state.is_loading_online,
-                egui::Button::new(tr!("settings-update-now")),
-            );
-            if button.clicked() {
-                state.request_manual_update();
-            }
-            if state.is_fetching_online_data() {
-                ui.spinner();
-                ui.label(tr!("settings-updating"));
-            }
-        });
-    });
+    let mut page = column![].spacing(12).height(Fill);
+    if state.is_live_rcon() {
+        page = page.push(text(tr!("readonly-rcon-message")));
+    }
+    if !config.loaded_from_file {
+        page = page.push(text(tr!("config-unavailable")));
+    }
+    if editable && config.rcon_port == 0 {
+        page = page.push(text(tr!("config-rcon-port-invalid")));
+    }
+    page.push(scrollable(fields).height(Fill))
+        .push(button(text(tr!("save-config"))).on_press_maybe(
+            (editable && config.rcon_port != 0).then_some(SettingsMessage::SaveConfig),
+        ))
+        .into()
 }
 
-fn draw_about_page(ui: &mut egui::Ui) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(32.0);
+fn numeric_input(
+    key: &str,
+    value: u32,
+    field: NumberField,
+    editable: bool,
+) -> Element<'static, SettingsMessage> {
+    let placeholder = if matches!(field, NumberField::RconPort) {
+        "1–65535"
+    } else {
+        "0"
+    };
+    let value = if value == 0 {
+        String::new()
+    } else {
+        value.to_string()
+    };
+    form_row(
+        key,
+        text_input(placeholder, &value)
+            .on_input_maybe(
+                editable.then_some(move |value| SettingsMessage::ConfigNumber(field, value)),
+            )
+            .into(),
+    )
+}
 
-        ui.vertical_centered(|ui| {
-            ui.label("CSGO-GC Editor");
-            ui.add_space(8.0);
-            ui.label(format!(
-                "Version {}, Rolling release",
-                env!("CARGO_PKG_VERSION")
-            ));
-            ui.add_space(8.0);
-            ui.label(format!("{}GT610", tr!("author")));
-            ui.add_space(16.0);
-            ui.hyperlink_to(
-                tr!("github-repository"),
-                "https://github.com/GT-610/csgo-gc-inventory-editor",
-            );
-        });
-    });
+fn form_row<'a>(key: &str, control: Element<'a, SettingsMessage>) -> Element<'a, SettingsMessage> {
+    row![text(tr!(key)).width(240), control]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct ThemeChoice(Theme);
+
+impl fmt::Display for ThemeChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&match self.0 {
+            Theme::Light => tr!("theme-light"),
+            Theme::Dark => tr!("theme-dark"),
+            Theme::System => tr!("theme-system"),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MirrorChoice(MirrorSite);
+
+impl fmt::Display for MirrorChoice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0 == MirrorSite::None {
+            f.write_str(&tr!("settings-mirror-direct"))
+        } else {
+            f.write_str(self.0.display_name())
+        }
+    }
+}
+
+fn settings_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
+    let language = if state.current_language == Language::SimplifiedChinese.code() {
+        Language::SimplifiedChinese
+    } else {
+        Language::English
+    };
+    let last_update = state
+        .settings
+        .last_online_update
+        .clone()
+        .unwrap_or_else(|| tr!("settings-never-updated"));
+    let mut update_controls = row![
+        button(text(tr!("settings-update-now")))
+            .on_press_maybe((!state.is_loading_online).then_some(SettingsMessage::UpdateOnline),)
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    if state.is_fetching_online_data() {
+        update_controls = update_controls.push(text(tr!("settings-updating")));
+    }
+
+    scrollable(
+        column![
+            form_row(
+                "language-label",
+                pick_list(
+                    [Language::English, Language::SimplifiedChinese],
+                    Some(language),
+                    SettingsMessage::Language,
+                )
+                .into(),
+            ),
+            form_row(
+                "settings-theme",
+                pick_list(
+                    [Theme::Light, Theme::Dark, Theme::System].map(ThemeChoice),
+                    Some(ThemeChoice(state.settings.theme)),
+                    |choice| SettingsMessage::Theme(choice.0),
+                )
+                .into(),
+            ),
+            rule::horizontal(1),
+            text(tr!("settings-online-data")).size(20),
+            form_row(
+                "settings-mirror-site",
+                pick_list(
+                    MirrorSite::all()
+                        .iter()
+                        .copied()
+                        .map(MirrorChoice)
+                        .collect::<Vec<_>>(),
+                    Some(MirrorChoice(state.settings.mirror_site)),
+                    |choice| SettingsMessage::Mirror(choice.0),
+                )
+                .into(),
+            ),
+            form_row("settings-last-update", text(last_update).into()),
+            update_controls,
+        ]
+        .spacing(12)
+        .padding([4, 16])
+        .max_width(700),
+    )
+    .into()
+}
+
+fn about_view() -> Element<'static, SettingsMessage> {
+    container(
+        column![
+            text("CSGO-GC Editor").size(28),
+            text(format!(
+                "v{} · {}",
+                env!("CARGO_PKG_VERSION"),
+                tr!("about-rolling-release")
+            )),
+            text(format!("{} GT610", tr!("author").trim_end())),
+            button(text(tr!("github-repository"))).on_press(SettingsMessage::OpenRepository),
+        ]
+        .spacing(12)
+        .align_x(Alignment::Center),
+    )
+    .center_x(Fill)
+    .padding(32)
+    .into()
+}
+
+fn open_repository() -> std::io::Result<()> {
+    const REPOSITORY: &str = "https://github.com/GT-610/csgo-gc-inventory-editor";
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = Command::new("rundll32.exe");
+        command.arg("url.dll,FileProtocolHandler");
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+
+    command.arg(REPOSITORY).spawn().map(|_| ())
 }

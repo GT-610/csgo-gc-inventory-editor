@@ -2,64 +2,27 @@
 
 # CSGO GC 编辑器
 
-一款用于编辑 [CS:GO GC](https://github.com/mikkokko/csgo_gc) 库存和配置的桌面应用程序。
+这是一款便携桌面编辑器，适用于 GT-610 的 CS:GO GC fork。构建目标包括 Windows x64、Intel 与 Apple Silicon macOS，以及 Linux x64。界面使用 iced 和 tiny-skia，由 CPU 渲染。[GC fork](https://github.com/GT-610/csgo-gc)
 
-支持 Windows 和 macOS。Linux 版本计划在未来发布。
+## 使用
 
-## 功能特性
+1. 将对应系统的 ZIP 解压到游戏目录，程序应与 `csgo/`、`csgo_gc/` 同级。
+2. 离线编辑前先关闭游戏，并备份库存和配置。
+3. 从游戏目录启动编辑器。如需操作正在运行的 GC，请在 RCON 页连接。
 
-<table>
-  <tr>
-    <td><img width="1548" height="854" alt="主界面" src="https://github.com/user-attachments/assets/44b9c8a3-58dd-4dbc-a28d-a7aad367334a" /></td>
-    <td><img width="1548" height="854" alt="物品详情和皮肤选择" src="https://github.com/user-attachments/assets/0e268720-5ea6-4386-bae5-78d4bfe26c71" /></td>
-  </tr>
-  <tr>
-    <td><img width="1092" height="632" alt="从模板创建" src="https://github.com/user-attachments/assets/7ffbf75f-c6c6-44c5-8842-331a335d40e3" /></td>
-    <td><img width="1092" height="575" alt="自动同步稀有度" src="https://github.com/user-attachments/assets/bce41022-041d-4d8b-aaf7-a7597d4f6f8b" /></td>
-  </tr>
-  <tr>
-    <td><img width="1548" height="854" alt="玩家配置编辑" src="https://github.com/user-attachments/assets/98ada0ed-4b93-4816-912d-24ed204e6cc2" /></td>
-    <td><img width="1548" height="854" alt="所见即所得" src="https://github.com/user-attachments/assets/e2461ae0-ba75-408a-ac33-05221f8aa820" /></td>
-  </tr>
-</table>
+## 功能
 
-- **库存管理**：查看和编辑 CS:GO 库存物品
-- **物品模板**：使用预定义模板创建物品：武器、武器箱和音乐盒
-- **稀有度系统**：按稀有度显示物品颜色
-- **搜索**：快速搜索物品
-- **配置编辑**：通过编辑 `config.txt` 自定义 GC
-- **多语言支持**：英语和简体中文
+- 搜索并编辑库存，支持改名、皮肤、印花、涂鸦和其他物品属性。
+- 按模板创建武器、武器箱、钥匙和音乐盒。
+- 查看存储单元内容，并在离线库存中存入或取出物品。
+- 编辑 GC 配置和玩家战绩。库存读取不完整时只读，离线保存前检查磁盘文件是否已变化。
+- 通过 RCON 查询、查看、给予、移除物品，或保存实时库存。
+- 支持简体中文、英语和可选的在线物品数据。
 
-## 系统要求
+## 构建
 
-- **图形驱动**：
-  - Windows：DirectX 12 (DX12)
-  - macOS：Metal
-  - Linux：Vulkan（计划未来发布）
-
-## 编译构建
-
-```bash
-# 克隆仓库
-git clone https://github.com/GT-610/csgo-gc-inventory-editor
-cd csgo-gc-inventory-editor
-
-# 开发模式编译
-cargo build
-
-# 发布模式编译
-cargo build --release
-
-# 运行应用程序
-cargo run
-```
+运行 `cargo build --locked` 构建开发版本，或运行 `cargo build --locked --release` 构建优化版本。将构建产物放进游戏目录启动。完整打包命令和平台要求见 [便携打包说明](docs/PACKAGING.md)。
 
 ## 许可证
 
-本项目采用 [MIT 许可证](LICENSE)。
-
-应用程序中使用的字体（[Fusion-JetBrainsMapleMono](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono)）遵循 [OFL-1.1 许可证](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/blob/main/OFL.txt)。
-
-## 贡献
-
-欢迎贡献！请随时打开 issue 或提交 Pull Request。
+应用采用 [MIT 许可证](LICENSE)。内嵌字体从 [Fusion-JetBrainsMapleMono](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono) 裁剪，遵循 [SIL Open Font License 1.1](assets/OFL.txt)。
