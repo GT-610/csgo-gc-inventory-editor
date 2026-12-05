@@ -106,6 +106,24 @@ impl Item {
             _ => Err(StorageError::IncompleteReference(self.id)),
         }
     }
+
+    /// The destination half of a storage reference, read without parsing the
+    /// account half.
+    ///
+    /// Scanning a unit must be able to skip items that point somewhere else
+    /// before it looks at their account id, otherwise one unrelated item with a
+    /// malformed account attribute would make every unit in the file unreadable.
+    fn storage_destination(&self) -> Result<Option<u32>, StorageError> {
+        let storage_id = storage_attribute(self, ATTRIBUTE_STORAGE_ID_HIGH)?;
+        let has_account = self.attributes.contains_key(&ATTRIBUTE_STORAGE_ID_LOW);
+        match (has_account, storage_id) {
+            (false, None) => Ok(None),
+            (true, Some(storage_id)) => Ok(Some(storage_id)),
+            // Half a reference: the destination cannot be determined safely, so
+            // this is an error rather than an item to skip.
+            _ => Err(StorageError::IncompleteReference(self.id)),
+        }
+    }
 }
 
 impl Inventory {
@@ -132,12 +150,17 @@ impl Inventory {
         let mut recorded_account_id = None;
         let mut seen = std::collections::HashSet::new();
         for candidate in &self.items {
-            let Some(reference) = candidate.storage_reference()? else {
-                continue;
-            };
-            if u64::from(reference.storage_id) != storage_id {
-                continue;
+            // Skip anything pointing at a different unit before parsing its
+            // account half, so a malformed unrelated reference cannot make this
+            // unit unreadable.
+            match candidate.storage_destination()? {
+                Some(destination) if u64::from(destination) == storage_id => {}
+                Some(_) => continue,
+                None => continue,
             }
+            let reference = candidate
+                .storage_reference()?
+                .ok_or(StorageError::IncompleteReference(candidate.id))?;
             check_account(required_account_id, reference.account_id)?;
             if candidate.is_storage_unit() {
                 return Err(StorageError::NestedStorageUnit(candidate.id));
@@ -467,6 +490,45 @@ mod tests {
             })
         );
         assert_eq!(inventory, before);
+    }
+
+    #[test]
+    fn a_malformed_unrelated_reference_does_not_hide_other_units() {
+        let mut inventory = inventory();
+        inventory.items.extend([
+            Item {
+                id: 43,
+                def_index: STORAGE_UNIT_DEF_INDEX,
+                attributes: [
+                    (ATTRIBUTE_STORAGE_ITEM_COUNT, "0".into()),
+                    (ATTRIBUTE_STORAGE_MODIFIED_AT, "1".into()),
+                ]
+                .into(),
+                ..Item::default()
+            },
+            // Points at unit 43 but carries an account id that is not a number.
+            Item {
+                id: 44,
+                attributes: [
+                    (ATTRIBUTE_STORAGE_ID_LOW, "not-a-number".into()),
+                    (ATTRIBUTE_STORAGE_ID_HIGH, "43".into()),
+                ]
+                .into(),
+                ..Item::default()
+            },
+        ]);
+
+        // Unit 42 must still be readable even though item 44 is malformed.
+        let unit = inventory.inspect_storage_unit(STORAGE).unwrap();
+        assert!(unit.items.is_empty());
+        // The malformed reference still belongs to unit 43, so that unit fails.
+        assert_eq!(
+            inventory.inspect_storage_unit(43),
+            Err(StorageError::InvalidAttribute {
+                item_id: 44,
+                attribute: ATTRIBUTE_STORAGE_ID_LOW,
+            })
+        );
     }
 
     #[test]

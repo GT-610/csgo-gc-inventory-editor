@@ -82,7 +82,10 @@ impl fmt::Display for Language {
     }
 }
 
-pub fn view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
+pub fn view<'a>(
+    state: &'a CsgoInventoryEditor,
+    form: &'a SettingsForm,
+) -> Element<'a, SettingsMessage> {
     let tabs = row([
         tab(state, SettingsPage::Config, "config-title"),
         tab(state, SettingsPage::Settings, "settings-title"),
@@ -90,7 +93,7 @@ pub fn view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
     ])
     .spacing(8);
     let content = match state.current_settings_page {
-        SettingsPage::Config => config_view(state),
+        SettingsPage::Config => config_view(state, form),
         SettingsPage::Settings => settings_view(state),
         SettingsPage::About => about_view(),
     };
@@ -121,7 +124,40 @@ fn config_editable(state: &CsgoInventoryEditor) -> bool {
     state.config.loaded_from_file && !state.is_live_rcon() && !state.is_connecting_rcon()
 }
 
-pub fn update(state: &mut CsgoInventoryEditor, msg: SettingsMessage) {
+/// View-local state for the config form.
+///
+/// The port needs a draft: `65536` cannot be stored in a `u16`, and silently
+/// keeping the previous value would let Save report success for a port the user
+/// never entered. Keeping the raw text here lets the field show what was typed
+/// and block Save until it parses.
+#[derive(Default)]
+pub struct SettingsForm {
+    port_draft: Option<String>,
+}
+
+impl SettingsForm {
+    /// The port text to show: the user's draft while it is invalid, else the
+    /// committed value.
+    fn port_text(&self, state: &CsgoInventoryEditor) -> String {
+        match &self.port_draft {
+            Some(draft) => draft.clone(),
+            None => u32::from(state.config.rcon_port).to_string(),
+        }
+    }
+
+    fn port_is_invalid(&self) -> bool {
+        self.port_draft.is_some()
+    }
+}
+
+/// Clears a stale "saved" confirmation once the form no longer matches disk.
+fn clear_saved_confirmation(state: &mut CsgoInventoryEditor) {
+    if state.status_message.as_deref() == Some(tr!("config-saved").as_str()) {
+        state.status_message = None;
+    }
+}
+
+pub fn update(state: &mut CsgoInventoryEditor, form: &mut SettingsForm, msg: SettingsMessage) {
     match msg {
         SettingsMessage::Navigate(page) => state.current_settings_page = page,
         SettingsMessage::Language(language) => {
@@ -142,7 +178,7 @@ pub fn update(state: &mut CsgoInventoryEditor, msg: SettingsMessage) {
             state.record_result(open_repository(), "open repository");
         }
         SettingsMessage::SaveConfig if config_editable(state) => {
-            if state.config.rcon_port == 0 {
+            if form.port_is_invalid() || state.config.rcon_port == 0 {
                 state.status_message = Some(tr!("config-rcon-port-invalid"));
                 return;
             }
@@ -152,6 +188,18 @@ pub fn update(state: &mut CsgoInventoryEditor, msg: SettingsMessage) {
             }
         }
         SettingsMessage::ConfigNumber(field, value) if config_editable(state) => {
+            clear_saved_confirmation(state);
+            if matches!(field, NumberField::RconPort) {
+                // Keep the raw text and only commit a port that fits.
+                form.port_draft = match value.trim().parse::<u16>() {
+                    Ok(port) if port > 0 => {
+                        state.config.rcon_port = port;
+                        None
+                    }
+                    _ => Some(value),
+                };
+                return;
+            }
             let value = if value.is_empty() {
                 0
             } else if let Ok(value) = value.parse::<u32>() {
@@ -173,16 +221,13 @@ pub fn update(state: &mut CsgoInventoryEditor, msg: SettingsMessage) {
                 NumberField::CommendLeader => config.cmd_leader = value,
                 NumberField::PlayerLevel => config.player_level = value,
                 NumberField::PlayerXp => config.player_cur_xp = value,
-                NumberField::RconPort => {
-                    if let Ok(port) = u16::try_from(value) {
-                        config.rcon_port = port;
-                    }
-                }
+                NumberField::RconPort => unreachable!("handled above"),
                 NumberField::LogOutput if value <= 2 => config.log_output = value,
                 NumberField::LogOutput => {}
             }
         }
         SettingsMessage::ConfigToggle(field, value) if config_editable(state) => {
+            clear_saved_confirmation(state);
             let config = &mut state.config;
             match field {
                 ToggleField::VacBanned => config.vac_banned = value,
@@ -192,16 +237,21 @@ pub fn update(state: &mut CsgoInventoryEditor, msg: SettingsMessage) {
             }
         }
         SettingsMessage::BindAddress(value) if config_editable(state) => {
+            clear_saved_confirmation(state);
             state.config.rcon_bind_address = value;
         }
         SettingsMessage::Password(value) if config_editable(state) => {
+            clear_saved_confirmation(state);
             state.config.rcon_password = value.0;
         }
         _ => {}
     }
 }
 
-fn config_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
+fn config_view<'a>(
+    state: &'a CsgoInventoryEditor,
+    form: &'a SettingsForm,
+) -> Element<'a, SettingsMessage> {
     let config = &state.config;
     let editable = config_editable(state);
     let number = |key, value, field| numeric_input(key, value, field, editable);
@@ -211,104 +261,109 @@ fn config_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
         )
     };
 
-    let fields = column![
-        number("appid-override", config.appid_override, NumberField::AppId),
-        number(
-            "competitive-rank",
-            config.competitive_rank,
-            NumberField::CompetitiveRank
-        ),
-        number(
-            "competitive-wins",
-            config.competitive_wins,
-            NumberField::CompetitiveWins
-        ),
-        number(
-            "wingman-rank",
-            config.wingman_rank,
-            NumberField::WingmanRank
-        ),
-        number(
-            "wingman-wins",
-            config.wingman_wins,
-            NumberField::WingmanWins
-        ),
-        number(
-            "dangerzone-rank",
-            config.dangerzone_rank,
-            NumberField::DangerZoneRank
-        ),
-        number(
-            "dangerzone-wins",
-            config.dangerzone_wins,
-            NumberField::DangerZoneWins
-        ),
-        toggle("vac-banned", config.vac_banned, ToggleField::VacBanned),
-        number(
-            "cmd-friendly",
-            config.cmd_friendly,
-            NumberField::CommendFriendly
-        ),
-        number(
-            "cmd-teaching",
-            config.cmd_teaching,
-            NumberField::CommendTeaching
-        ),
-        number("cmd-leader", config.cmd_leader, NumberField::CommendLeader),
-        number(
-            "player-level",
-            config.player_level,
-            NumberField::PlayerLevel
-        ),
-        number("player-cur-xp", config.player_cur_xp, NumberField::PlayerXp),
-        toggle(
-            "destroy-used-items",
-            config.destroy_used_items,
-            ToggleField::DestroyUsedItems
-        ),
-        toggle(
-            "show-csgo-gc-servers-only",
-            config.show_csgo_gc_servers_only,
-            ToggleField::ShowGcServersOnly
-        ),
-        rule::horizontal(1),
-        text(tr!("config-rcon-title")).size(20),
-        toggle(
-            "config-rcon-enabled",
-            config.rcon_enabled,
-            ToggleField::RconEnabled
-        ),
-        form_row(
-            "config-rcon-bind-address",
-            text_input("", &config.rcon_bind_address)
-                .on_input_maybe(editable.then_some(SettingsMessage::BindAddress))
-                .into(),
-        ),
-        number(
-            "config-rcon-port",
-            u32::from(config.rcon_port),
-            NumberField::RconPort
-        ),
-        form_row(
-            "config-rcon-password",
-            text_input("", &config.rcon_password)
-                .secure(true)
-                .on_input_maybe(
-                    editable.then_some(|value| SettingsMessage::Password(PasswordEdit(value)))
-                )
-                .into(),
-        ),
-        text(tr!("config-rcon-password-note")),
-        number(
-            "config-log-output",
-            config.log_output,
-            NumberField::LogOutput
-        ),
-        text(tr!("config-rcon-restart-note")),
-    ]
-    .spacing(9)
-    .padding([4, 16])
-    .max_width(700);
+    let fields =
+        column![
+            number("appid-override", config.appid_override, NumberField::AppId),
+            number(
+                "competitive-rank",
+                config.competitive_rank,
+                NumberField::CompetitiveRank
+            ),
+            number(
+                "competitive-wins",
+                config.competitive_wins,
+                NumberField::CompetitiveWins
+            ),
+            number(
+                "wingman-rank",
+                config.wingman_rank,
+                NumberField::WingmanRank
+            ),
+            number(
+                "wingman-wins",
+                config.wingman_wins,
+                NumberField::WingmanWins
+            ),
+            number(
+                "dangerzone-rank",
+                config.dangerzone_rank,
+                NumberField::DangerZoneRank
+            ),
+            number(
+                "dangerzone-wins",
+                config.dangerzone_wins,
+                NumberField::DangerZoneWins
+            ),
+            toggle("vac-banned", config.vac_banned, ToggleField::VacBanned),
+            number(
+                "cmd-friendly",
+                config.cmd_friendly,
+                NumberField::CommendFriendly
+            ),
+            number(
+                "cmd-teaching",
+                config.cmd_teaching,
+                NumberField::CommendTeaching
+            ),
+            number("cmd-leader", config.cmd_leader, NumberField::CommendLeader),
+            number(
+                "player-level",
+                config.player_level,
+                NumberField::PlayerLevel
+            ),
+            number("player-cur-xp", config.player_cur_xp, NumberField::PlayerXp),
+            toggle(
+                "destroy-used-items",
+                config.destroy_used_items,
+                ToggleField::DestroyUsedItems
+            ),
+            toggle(
+                "show-csgo-gc-servers-only",
+                config.show_csgo_gc_servers_only,
+                ToggleField::ShowGcServersOnly
+            ),
+            rule::horizontal(1),
+            text(tr!("config-rcon-title")).size(20),
+            toggle(
+                "config-rcon-enabled",
+                config.rcon_enabled,
+                ToggleField::RconEnabled
+            ),
+            form_row(
+                "config-rcon-bind-address",
+                text_input("", &config.rcon_bind_address)
+                    .on_input_maybe(editable.then_some(SettingsMessage::BindAddress))
+                    .into(),
+            ),
+            form_row(
+                "config-rcon-port",
+                text_input("1–65535", &form.port_text(state))
+                    .on_input_maybe(editable.then_some(|value| SettingsMessage::ConfigNumber(
+                        NumberField::RconPort,
+                        value
+                    )),)
+                    .into(),
+            ),
+            form_row(
+                "config-rcon-password",
+                text_input("", &config.rcon_password)
+                    .secure(true)
+                    .on_input_maybe(
+                        editable.then_some(|value| SettingsMessage::Password(PasswordEdit(value)))
+                    )
+                    .into(),
+            ),
+            text(tr!("config-rcon-password-note")),
+            number(
+                "config-log-output",
+                config.log_output,
+                NumberField::LogOutput
+            ),
+            text(tr!("config-rcon-restart-note")),
+        ]
+        .spacing(9)
+        .padding([4, 16])
+        .max_width(700);
 
     let mut page = column![].spacing(12).height(Fill);
     if state.is_live_rcon() {
@@ -317,13 +372,16 @@ fn config_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
     if !config.loaded_from_file {
         page = page.push(text(tr!("config-unavailable")));
     }
-    if editable && config.rcon_port == 0 {
+    if editable && (config.rcon_port == 0 || form.port_is_invalid()) {
         page = page.push(text(tr!("config-rcon-port-invalid")));
     }
     page.push(scrollable(fields).height(Fill))
-        .push(button(text(tr!("save-config"))).on_press_maybe(
-            (editable && config.rcon_port != 0).then_some(SettingsMessage::SaveConfig),
-        ))
+        .push(
+            button(text(tr!("save-config"))).on_press_maybe(
+                (editable && config.rcon_port != 0 && !form.port_is_invalid())
+                    .then_some(SettingsMessage::SaveConfig),
+            ),
+        )
         .into()
 }
 

@@ -31,7 +31,7 @@ Portable builds are provided for:
 - macOS Apple Silicon (ARM64)
 - Linux x64 on glibc-based systems with an X11 or Wayland desktop session
 
-The interface uses CPU rendering; it does not require a particular GPU API such as DirectX, Metal, or Vulkan. macOS builds are unsigned, so macOS may require you to approve opening the downloaded application.
+The interface uses CPU rendering and the operating system's own fonts; it does not require a particular GPU API such as DirectX, Metal, or Vulkan, and it does not bundle a font. Text in any script renders through the system font stack, so custom item names work regardless of language. macOS builds are unsigned, so macOS may require you to approve opening the downloaded application.
 
 ## Build and test
 
@@ -47,7 +47,7 @@ Build a release package for your platform with `scripts/package.py`; see the pac
 
 ## License
 
-The project is licensed under the [MIT License](LICENSE). The bundled font is licensed under [OFL-1.1](https://github.com/SpaceTimee/Fusion-JetBrainsMapleMono/blob/main/OFL.txt); its notice is included in each portable package.
+The project is licensed under the [MIT License](LICENSE).
 
 ## Contributing
 

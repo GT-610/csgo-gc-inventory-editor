@@ -118,10 +118,13 @@ pub fn view<'a>(state: &'a CsgoInventoryEditor, form: &'a RconForm) -> Element<'
         input("rcon-port", Port, &port, editable).width(86),
         input("rcon-password", Password, &ui.password, editable),
         action("rcon-connect", RconMessage::Connect, editable),
+        // Keep Disconnect available while connected or connecting, but not while
+        // a command is in flight: dropping the result receiver then would hide
+        // the outcome of a save the GC may already have committed.
         action(
             "rcon-disconnect",
             RconMessage::Disconnect,
-            connected || connecting
+            (connected || connecting) && !busy
         ),
     ]
     .spacing(8);
@@ -207,7 +210,14 @@ pub fn view<'a>(state: &'a CsgoInventoryEditor, form: &'a RconForm) -> Element<'
         content = content.push(scrollable(summary).height(145));
     }
     content = content.push(rule::horizontal(1));
-    let name = state.data_provider.get_item_display_name(ui.give_def_index);
+    // Resolve the name from the definition Give would actually send, not from
+    // the last committed one: the user may have typed a different id.
+    let name = form
+        .value(DefIndex, &ui.give_def_index.to_string())
+        .trim()
+        .parse::<u32>()
+        .map(|def_index| state.data_provider.get_item_display_name(def_index))
+        .unwrap_or_default();
 
     let raw = input("rcon-raw-command", Raw, &ui.command_input, send)
         .on_submit_maybe(send.then_some(RconMessage::Raw));

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use inventory_page::{InventoryMessage, InventoryView};
 use rcon_page::{RconForm, RconMessage};
-use settings_page::SettingsMessage;
+use settings_page::{SettingsForm, SettingsMessage};
 use storage_page::{StorageMessage, StorageView};
 
 #[derive(Default)]
@@ -24,6 +24,7 @@ pub(crate) struct Desktop {
     inventory: InventoryView,
     rcon: RconForm,
     storage: StorageView,
+    settings: SettingsForm,
     load_failure: Option<String>,
 }
 
@@ -127,7 +128,7 @@ impl Desktop {
             }
             Message::Settings(message) => {
                 let previous_language = state.current_language.clone();
-                settings_page::update(state, message);
+                settings_page::update(state, &mut self.settings, message);
                 if previous_language != state.current_language {
                     self.inventory.refresh(state);
                 }
@@ -162,7 +163,7 @@ impl Desktop {
                 Page::Inventory => self.inventory.view(state).map(Message::Inventory),
                 Page::Rcon => rcon_page::view(state, &self.rcon).map(Message::Rcon),
                 Page::Storage => self.storage.view(state).map(Message::Storage),
-                Page::Settings => settings_page::view(state).map(Message::Settings),
+                Page::Settings => settings_page::view(state, &self.settings).map(Message::Settings),
             }
         };
         let mut shell = column![tabs]

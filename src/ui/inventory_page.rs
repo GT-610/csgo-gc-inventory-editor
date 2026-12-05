@@ -390,7 +390,11 @@ impl InventoryView {
                             matches!(status, button::Status::Hovered | button::Status::Pressed);
                         button::Style {
                             background: Some(Background::Color(if hovered {
-                                Color::from_rgb8(48, 52, 60)
+                                Color::from_rgb8(
+                                    ROW_HOVER_SURFACE[0],
+                                    ROW_HOVER_SURFACE[1],
+                                    ROW_HOVER_SURFACE[2],
+                                )
                             } else {
                                 Color::from_rgb8(ROW_SURFACE[0], ROW_SURFACE[1], ROW_SURFACE[2])
                             })),
@@ -1162,6 +1166,9 @@ fn parse_color(color: &str) -> Option<iced::Color> {
 
 /// The picker rows and item cards sit on a dark surface.
 const ROW_SURFACE: [u8; 3] = [38, 41, 48];
+/// Hovered and pressed picker rows use this lighter surface, which is the
+/// tighter contrast constraint: a tint can pass at rest and fail on hover.
+const ROW_HOVER_SURFACE: [u8; 3] = [48, 52, 60];
 
 fn relative_luminance(color: [u8; 3]) -> f32 {
     let channel = |value: u8| {
@@ -1181,20 +1188,29 @@ fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
     (high + 0.05) / (low + 0.05)
 }
 
+/// Whether `color` clears WCAG AA on every surface a picker row can use.
+fn readable_on_row_surfaces(color: [u8; 3]) -> bool {
+    contrast_ratio(color, ROW_SURFACE) >= 4.5 && contrast_ratio(color, ROW_HOVER_SURFACE) >= 4.5
+}
+
 /// Keeps a rarity's hue but lifts it toward white until it clears WCAG AA
-/// against the row surface.
+/// against every surface the row can use.
 ///
 /// The CS:GO palette was picked for its own dark panels; several rarities
 /// (MilSpec blue, Restricted purple) fall to roughly 3:1 there, which is not
 /// readable as small text. Mixing with white preserves the colour that
 /// distinguishes rarities while making the label legible.
+///
+/// Both the resting and the hovered surface are checked. Lifting toward white
+/// raises contrast on both, so the hovered surface is the tighter constraint
+/// and testing only the resting one would leave hovered rows below AA.
 fn readable_rarity_text(color: iced::Color) -> iced::Color {
     let base = [
         (color.r * 255.0).round() as u8,
         (color.g * 255.0).round() as u8,
         (color.b * 255.0).round() as u8,
     ];
-    if contrast_ratio(base, ROW_SURFACE) >= 4.5 {
+    if readable_on_row_surfaces(base) {
         return color;
     }
     for step in 1..=20 {
@@ -1203,7 +1219,7 @@ fn readable_rarity_text(color: iced::Color) -> iced::Color {
             let value = f32::from(base[index]);
             (value + (255.0 - value) * amount).round() as u8
         });
-        if contrast_ratio(lifted, ROW_SURFACE) >= 4.5 {
+        if readable_on_row_surfaces(lifted) {
             return iced::Color::from_rgb8(lifted[0], lifted[1], lifted[2]);
         }
     }
@@ -1386,9 +1402,11 @@ mod tests {
     }
 
     #[test]
-    fn every_rarity_colour_is_readable_on_the_row_surface() {
+    fn every_rarity_colour_is_readable_on_every_row_surface() {
         // The CS:GO palette itself fails AA for several rarities, so the
-        // readable-colour helper has to lift each one above 4.5:1.
+        // readable-colour helper has to lift each one above 4.5:1. The hovered
+        // surface is lighter, so a colour that only clears the resting surface
+        // would still drop below AA while the row is hovered.
         for rarity in [
             Rarity::Consumer,
             Rarity::Industrial,
@@ -1405,11 +1423,13 @@ mod tests {
                 (lifted.g * 255.0).round() as u8,
                 (lifted.b * 255.0).round() as u8,
             ];
-            let ratio = contrast_ratio(rgb, ROW_SURFACE);
-            assert!(
-                ratio >= 4.5,
-                "{rarity:?} only reaches {ratio:.2}:1 against the row surface"
-            );
+            for (name, surface) in [("row", ROW_SURFACE), ("hover", ROW_HOVER_SURFACE)] {
+                let ratio = contrast_ratio(rgb, surface);
+                assert!(
+                    ratio >= 4.5,
+                    "{rarity:?} only reaches {ratio:.2}:1 against the {name} surface"
+                );
+            }
         }
     }
 

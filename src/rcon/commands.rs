@@ -197,19 +197,26 @@ fn parse_u32_attr(value: &str, key: &str) -> Result<u32, String> {
         return Ok(parsed);
     }
 
-    // Integral float notation such as "38.0".
-    let parsed_float = parse_f32_attr(value, key)?;
-    if !parsed_float.is_finite()
-        || parsed_float < 0.0
-        || parsed_float.fract() != 0.0
-        || parsed_float >= 4294967296.0
-    {
+    // Integral float notation such as "38.0". Parse as f64 first: f32 would
+    // round the text before any check could see it, so `16777217.0` would
+    // become `16777216` and the round-trip test would agree with itself.
+    let exact = value
+        .parse::<f64>()
+        .map_err(|_| format!("invalid parameter {key}"))?;
+    if !exact.is_finite() || exact < 0.0 || exact.fract() != 0.0 || exact >= 4294967296.0 {
         return Err(format!("invalid parameter {key}"));
     }
-    let as_u32 = parsed_float as u32;
-    if as_u32 as f32 != parsed_float {
-        // e.g. a 64-bit account id: f32 cannot hold it, so the value would be
-        // silently rounded. Reject instead of sending a wrong number.
+
+    let as_u32 = exact as u32;
+    // The text must name this integer exactly...
+    if as_u32 as f64 != exact {
+        return Err(format!(
+            "invalid parameter {key}: {value} cannot be represented exactly"
+        ));
+    }
+    // ...and f32 must be able to hold it, because csgo_gc stores some integer
+    // attributes in a float slot and would round it there.
+    if as_u32 as f32 as f64 != exact {
         return Err(format!(
             "invalid parameter {key}: {value} cannot be represented exactly"
         ));
@@ -319,6 +326,22 @@ mod tests {
         assert!(command.contains("tournament_event=11"));
         assert!(command.contains("tournament_stage=2"));
         assert!(command.contains("tournament_mvp=765611980"));
+    }
+
+    #[test]
+    fn an_in_range_float_that_f32_would_round_is_rejected() {
+        // 16777217 is exactly 2^24 + 1, the first integer f32 cannot hold.
+        let item = item_with(&[(223, "16777217.0")]);
+        let error = build_give_item_command(&item, 1).unwrap_err();
+        assert!(error.contains("cannot be represented exactly"), "{error}");
+
+        // 16777216 is exactly representable, so it stays valid.
+        let item = item_with(&[(223, "16777216.0")]);
+        assert!(build_give_item_command(&item, 1).is_ok());
+
+        // A value small enough to be exact keeps working.
+        let item = item_with(&[(223, "38.0")]);
+        assert!(build_give_item_command(&item, 1).is_ok());
     }
 
     #[test]

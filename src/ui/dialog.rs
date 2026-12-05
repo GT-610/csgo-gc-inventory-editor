@@ -10,6 +10,13 @@
 use iced::widget::{button, center, column, container, mouse_area, opaque, row, text};
 use iced::{Background, Border, Color, Element, Fill, Length};
 
+/// Title colour for the fixed dark panel; readable in both themes.
+const PANEL_TITLE: Color = Color::from_rgb(0.91, 0.925, 0.953);
+/// Body colour for the fixed dark panel.
+const PANEL_BODY: Color = Color::from_rgb(0.808, 0.827, 0.863);
+/// Detail colour for the fixed dark panel.
+const PANEL_DETAIL: Color = Color::from_rgb(0.588, 0.608, 0.643);
+
 /// The visible frame of a dialog: a title, a message, and the action row.
 pub(crate) struct Dialog<'a, Message> {
     pub title: String,
@@ -65,22 +72,24 @@ impl<'a, Message: Clone + 'a> Dialog<'a, Message> {
     }
 
     fn panel(self) -> Element<'a, Message> {
-        let mut body = column![text(self.title).size(20)].spacing(12);
+        // The panel background is fixed dark, so every text colour here is set
+        // explicitly: inheriting the theme's text colour would render a dark
+        // title on a dark panel under the Light theme.
+        let mut body = column![text(self.title).size(20).color(PANEL_TITLE)].spacing(12);
         body = body.push(match self.custom_body {
             Some(custom) => custom,
             None => text(self.message)
                 .size(14)
-                .color(Color::from_rgb8(206, 211, 220))
+                .color(PANEL_BODY)
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 .into(),
         });
         if !self.details.is_empty() {
-            let details = column(self.details.into_iter().map(|line| {
-                text(line)
-                    .size(13)
-                    .color(Color::from_rgb8(150, 155, 164))
-                    .into()
-            }))
+            let details = column(
+                self.details
+                    .into_iter()
+                    .map(|line| text(line).size(13).color(PANEL_DETAIL).into()),
+            )
             .spacing(4);
             body = body.push(details);
         }
@@ -129,6 +138,10 @@ impl<'a, Message: Clone + 'a> Dialog<'a, Message> {
         // Clicking the scrim cancels, which is what users expect from a dialog.
         .on_press(self.on_cancel.clone());
 
-        iced::widget::stack![content, scrim, opaque(center(opaque(self.panel()))),].into()
+        // Layer order matters: the scrim must receive the clicks the panel does
+        // not. Wrapping the whole stack's top layer in `opaque` would make that
+        // layer swallow every press before the scrim saw it, so only the scrim
+        // and the panel are opaque, and the panel sits above the scrim.
+        iced::widget::stack![content, opaque(scrim), center(opaque(self.panel()))].into()
     }
 }

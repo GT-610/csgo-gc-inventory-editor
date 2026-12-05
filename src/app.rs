@@ -701,9 +701,9 @@ impl CsgoInventoryEditor {
         self.rcon_connect_receiver = Some(rx);
         let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
+            let _done = WorkerDone(notify);
             let result = RconClient::connect(&address, port, &password, Duration::from_secs(3));
             let _ = tx.send(result);
-            notify_worker_finished(notify);
         });
     }
 
@@ -778,9 +778,9 @@ impl CsgoInventoryEditor {
         self.rcon_command_receiver = Some(rx);
         let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
+            let _done = WorkerDone(notify);
             let response = client.send_command(&command);
             let _ = tx.send((client, request, response));
-            notify_worker_finished(notify);
         });
     }
 
@@ -1042,6 +1042,7 @@ impl CsgoInventoryEditor {
 
         let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
+            let _done = WorkerDone(notify);
             let result =
                 fetch_online_data_with_progress(&language, &mirror_prefix, |_msg: &str| {});
 
@@ -1058,7 +1059,6 @@ impl CsgoInventoryEditor {
                     let _ = tx.send(Err(e.to_string()));
                 }
             }
-            notify_worker_finished(notify);
         });
     }
 
@@ -1245,9 +1245,19 @@ fn resolve_item_schema_path(game_root: &Path, config: &Config) -> PathBuf {
     }
 }
 
-fn notify_worker_finished(notify: Option<UnboundedSender<()>>) {
-    if let Some(notify) = notify {
-        let _ = notify.unbounded_send(());
+/// Notifies the desktop when a background worker ends, including on unwind.
+///
+/// A worker that panics drops its result sender without sending anything. The
+/// desktop only polls the result receivers after a `BackgroundReady` message,
+/// so without this guard the UI would wait forever on a worker that died. The
+/// guard runs on every exit path because it is dropped during unwinding too.
+struct WorkerDone(Option<UnboundedSender<()>>);
+
+impl Drop for WorkerDone {
+    fn drop(&mut self) {
+        if let Some(notify) = self.0.take() {
+            let _ = notify.unbounded_send(());
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::core::atomic_write::{atomic_write_checked, read_existing};
 use crate::inventory::vdf::{VdfParser, VdfValue};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 use std::str::FromStr;
@@ -73,6 +73,15 @@ pub struct Config {
     /// True once the file on disk was parsed. A config that never loaded must
     /// not be saved, or placeholder defaults would overwrite the real file.
     pub loaded_from_file: bool,
+    /// Root keys the file actually contained. A modelled key that is absent
+    /// takes a placeholder value for the form; writing that placeholder back
+    /// would add a key the user never had, and csgo_gc's own default for an
+    /// omitted key need not match the placeholder.
+    pub present: BTreeSet<String>,
+    /// `ranks` subkeys the file contained, for the same reason.
+    pub present_ranks: BTreeSet<String>,
+    /// `rcon` subkeys the file contained, for the same reason.
+    pub present_rcon: BTreeSet<String>,
     /// Root keys this build does not model, preserved verbatim. Dropping them
     /// silently resets `prime_status`, `item_schema_path`, `overwatch_enabled`,
     /// `allow_unsigned_panorama`, `mm_probe`, `music_kit_stattrak`,
@@ -107,6 +116,9 @@ impl Default for Config {
             log_output: 1,
             rarity_weights: None,
             loaded_from_file: false,
+            present: BTreeSet::new(),
+            present_ranks: BTreeSet::new(),
+            present_rcon: BTreeSet::new(),
             passthrough: BTreeMap::new(),
         }
     }
@@ -145,6 +157,7 @@ impl ConfigLoader {
             prefix: "",
         };
         let mut config = Config::default();
+        config.present = vdf.keys().cloned().collect();
         config.appid_override = root.number("appid_override", config.appid_override)?;
         config.vac_banned = root.boolean("vac_banned", config.vac_banned)?;
         config.cmd_friendly = root.number("cmd_friendly", config.cmd_friendly)?;
@@ -161,6 +174,7 @@ impl ConfigLoader {
         config.log_output = root.number("log_output", config.log_output)?;
 
         if let Some(ranks) = root.subsection("ranks")? {
+            config.present_ranks = ranks.values.keys().cloned().collect();
             config.competitive_rank = ranks.number("competitive_rank", config.competitive_rank)?;
             config.competitive_wins = ranks.number("competitive_wins", config.competitive_wins)?;
             config.wingman_rank = ranks.number("wingman_rank", config.wingman_rank)?;
@@ -169,6 +183,7 @@ impl ConfigLoader {
             config.dangerzone_wins = ranks.number("dangerzone_wins", config.dangerzone_wins)?;
         }
         if let Some(rcon) = root.subsection("rcon")? {
+            config.present_rcon = rcon.values.keys().cloned().collect();
             config.rcon_enabled = rcon.boolean("enabled", config.rcon_enabled)?;
             config.rcon_bind_address = rcon
                 .string("bind_address")?
@@ -250,73 +265,118 @@ impl ConfigLoader {
         }
 
         let mut ranks = preserved_section(config, "ranks");
-        ranks.insert(
-            "competitive_rank".to_string(),
-            VdfValue::String(config.competitive_rank.to_string()),
+        // Only rewrite keys the file already had. `Config::default()` fills the
+        // form for display; writing those placeholders back would add keys the
+        // user never set, and csgo_gc's default for an omitted key need not
+        // equal the placeholder.
+        let write = |section: &mut BTreeMap<String, VdfValue>,
+                     present: &BTreeSet<String>,
+                     key: &str,
+                     value: String| {
+            if present.contains(key) {
+                section.insert(key.to_string(), VdfValue::String(value));
+            }
+        };
+        write(
+            &mut ranks,
+            &config.present_ranks,
+            "competitive_rank",
+            config.competitive_rank.to_string(),
         );
-        ranks.insert(
-            "competitive_wins".to_string(),
-            VdfValue::String(config.competitive_wins.to_string()),
+        write(
+            &mut ranks,
+            &config.present_ranks,
+            "competitive_wins",
+            config.competitive_wins.to_string(),
         );
-        ranks.insert(
-            "wingman_rank".to_string(),
-            VdfValue::String(config.wingman_rank.to_string()),
+        write(
+            &mut ranks,
+            &config.present_ranks,
+            "wingman_rank",
+            config.wingman_rank.to_string(),
         );
-        ranks.insert(
-            "wingman_wins".to_string(),
-            VdfValue::String(config.wingman_wins.to_string()),
+        write(
+            &mut ranks,
+            &config.present_ranks,
+            "wingman_wins",
+            config.wingman_wins.to_string(),
         );
-        ranks.insert(
-            "dangerzone_rank".to_string(),
-            VdfValue::String(config.dangerzone_rank.to_string()),
+        write(
+            &mut ranks,
+            &config.present_ranks,
+            "dangerzone_rank",
+            config.dangerzone_rank.to_string(),
         );
-        ranks.insert(
-            "dangerzone_wins".to_string(),
-            VdfValue::String(config.dangerzone_wins.to_string()),
+        write(
+            &mut ranks,
+            &config.present_ranks,
+            "dangerzone_wins",
+            config.dangerzone_wins.to_string(),
         );
 
         // Preserved keys first; the modelled keys below overwrite on collision.
         let mut root: BTreeMap<String, VdfValue> = config.passthrough.clone();
+        let present = &config.present;
 
-        root.insert(
-            "appid_override".to_string(),
-            VdfValue::String(config.appid_override.to_string()),
+        write(
+            &mut root,
+            present,
+            "appid_override",
+            config.appid_override.to_string(),
         );
-        root.insert(
-            "ranks".to_string(),
-            VdfValue::Object(ranks.into_iter().collect()),
+        if present.contains("ranks") {
+            root.insert(
+                "ranks".to_string(),
+                VdfValue::Object(ranks.into_iter().collect()),
+            );
+        }
+        write(
+            &mut root,
+            present,
+            "vac_banned",
+            bool_str(config.vac_banned).to_string(),
         );
-        root.insert(
-            "vac_banned".to_string(),
-            VdfValue::String(bool_str(config.vac_banned)),
+        write(
+            &mut root,
+            present,
+            "cmd_friendly",
+            config.cmd_friendly.to_string(),
         );
-        root.insert(
-            "cmd_friendly".to_string(),
-            VdfValue::String(config.cmd_friendly.to_string()),
+        write(
+            &mut root,
+            present,
+            "cmd_teaching",
+            config.cmd_teaching.to_string(),
         );
-        root.insert(
-            "cmd_teaching".to_string(),
-            VdfValue::String(config.cmd_teaching.to_string()),
+        write(
+            &mut root,
+            present,
+            "cmd_leader",
+            config.cmd_leader.to_string(),
         );
-        root.insert(
-            "cmd_leader".to_string(),
-            VdfValue::String(config.cmd_leader.to_string()),
+        write(
+            &mut root,
+            present,
+            "player_level",
+            config.player_level.to_string(),
         );
-        root.insert(
-            "player_level".to_string(),
-            VdfValue::String(config.player_level.to_string()),
+        write(
+            &mut root,
+            present,
+            "player_cur_xp",
+            config.player_cur_xp.to_string(),
         );
-        root.insert(
-            "player_cur_xp".to_string(),
-            VdfValue::String(config.player_cur_xp.to_string()),
+        write(
+            &mut root,
+            present,
+            "destroy_used_items",
+            bool_str(config.destroy_used_items).to_string(),
         );
-        root.insert(
-            "destroy_used_items".to_string(),
-            VdfValue::String(bool_str(config.destroy_used_items)),
-        );
-        root.insert(
-            "show_csgo_gc_servers_only".to_string(),
-            VdfValue::String(bool_str(config.show_csgo_gc_servers_only)),
+        write(
+            &mut root,
+            present,
+            "show_csgo_gc_servers_only",
+            bool_str(config.show_csgo_gc_servers_only).to_string(),
         );
 
         // Only write weights the user actually has. A config that never read a
@@ -332,30 +392,42 @@ impl ConfigLoader {
             );
         }
 
-        let mut rcon = preserved_section(config, "rcon");
-        rcon.insert(
-            "enabled".to_string(),
-            VdfValue::String(bool_str(config.rcon_enabled)),
-        );
-        rcon.insert(
-            "bind_address".to_string(),
-            VdfValue::String(config.rcon_bind_address.clone()),
-        );
-        rcon.insert(
-            "port".to_string(),
-            VdfValue::String(config.rcon_port.to_string()),
-        );
-        rcon.insert(
-            "password".to_string(),
-            VdfValue::String(config.rcon_password.clone()),
-        );
-        root.insert(
-            "rcon".to_string(),
-            VdfValue::Object(rcon.into_iter().collect()),
-        );
-        root.insert(
-            "log_output".to_string(),
-            VdfValue::String(config.log_output.to_string()),
+        if present.contains("rcon") {
+            let mut rcon = preserved_section(config, "rcon");
+            write(
+                &mut rcon,
+                &config.present_rcon,
+                "enabled",
+                bool_str(config.rcon_enabled).to_string(),
+            );
+            write(
+                &mut rcon,
+                &config.present_rcon,
+                "bind_address",
+                config.rcon_bind_address.clone(),
+            );
+            write(
+                &mut rcon,
+                &config.present_rcon,
+                "port",
+                config.rcon_port.to_string(),
+            );
+            write(
+                &mut rcon,
+                &config.present_rcon,
+                "password",
+                config.rcon_password.clone(),
+            );
+            root.insert(
+                "rcon".to_string(),
+                VdfValue::Object(rcon.into_iter().collect()),
+            );
+        }
+        write(
+            &mut root,
+            present,
+            "log_output",
+            config.log_output.to_string(),
         );
 
         let content = VdfParser::to_gc_string(&VdfValue::Object(root.into_iter().collect()))
@@ -598,6 +670,48 @@ mod tests {
             !written.contains("rarity_weights"),
             "csgo_gc's own defaults must stay implicit: {written}"
         );
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn omitted_keys_stay_absent_after_a_save() {
+        // The form shows `Config::default()` values for these, but the file
+        // never had them. Writing the placeholders back would invent keys, and
+        // csgo_gc's default for an omitted key need not equal the placeholder.
+        let content = r#"
+"appid_override" "730"
+"rcon"
+{
+	"enabled" "1"
+}
+"#;
+        let path = write_temp("csgo_gc_config_omitted_keys.txt", content);
+
+        let config = ConfigLoader::load(&path).expect("load");
+        ConfigLoader::save(&config, &path).expect("save");
+        let written = fs::read_to_string(&path).expect("read back");
+
+        for key in [
+            "player_level",
+            "player_cur_xp",
+            "cmd_friendly",
+            "cmd_teaching",
+            "cmd_leader",
+            "vac_banned",
+            "destroy_used_items",
+            "show_csgo_gc_servers_only",
+            "log_output",
+        ] {
+            assert!(
+                !written.contains(key),
+                "omitted key '{key}' must stay absent: {written}"
+            );
+        }
+        // Keys the file did have are still written, including inside `rcon`.
+        assert!(written.contains("appid_override"), "{written}");
+        assert!(written.contains("\"enabled\""), "{written}");
+        assert!(!written.contains("\"port\""), "{written}");
 
         let _ = fs::remove_file(&path);
     }

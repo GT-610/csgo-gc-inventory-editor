@@ -5,14 +5,19 @@
 Two distinct identifiers per item:
 
 1. **`id` (u64)** - Unique item identifier (root key from VDF)
-   - **Never reused** after items are consumed
-   - Must be unique across all items
-   - When creating: `Inventory::try_next_item_id()` (`max(existing_ids) + 1`).
+   - Must be unique among the items currently in the inventory
+   - When creating: `Inventory::try_next_item_id()` (`max(live_ids) + 1`).
      If it returns `None`, the editor cannot allocate another ID.
    - `inventory.txt` keys are the **high 32 bits** of csgo_gc's 64-bit item id
      (`Inventory::HighItemId`); csgo_gc rebuilds the low half from the account id.
      Valid keys are `1..=0xEFFFFFFF`: zero requests allocation and the fork
      reserves full IDs with a top nibble of `0xF` for default items.
+   - **Live uniqueness is the only invariant.** `inventory.txt` has no field
+     csgo_gc would preserve for a high-water mark, so the editor cannot reserve a
+     removed item's id without inventing state the fork would drop on its next
+     save. Deleting the highest item therefore frees its id for reuse, exactly
+     as csgo_gc's own `max + 1` allocation does. Do not add a tombstone or
+     counter field to the file: csgo_gc does not read it back.
 
 2. **`inventory` (u64)** - Inventory position/status field
    - **Bit 30 = 1** (`0x40000000`): Unacknowledged item (new, needs player ack).
@@ -40,6 +45,11 @@ Saving must never drop what it does not understand.
   clears favourites, and `prime_status` / `item_schema_path` change GC behaviour.
 - **Never write placeholder defaults over a real file.** `ConfigLoader::save()`
   refuses a `Config` that was not read from disk (`loaded_from_file`).
+- **Never add a key the file did not have.** `Config::present`,
+  `present_ranks` and `present_rcon` record which keys the file contained.
+  `Config::default()` fills the form for display, but writing those placeholders
+  back would invent keys, and csgo_gc's default for an omitted key need not
+  match the placeholder. `save_against` writes only keys that were present.
 - **Do not invent `rarity_weights`.** `Config::rarity_weights` is `None` when the
   file has none, so csgo_gc's own defaults stay implicit.
 - **A malformed item must not abort the load.** Use

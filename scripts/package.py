@@ -16,10 +16,7 @@ TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-unknown-linux-gnu",
 )
-LICENSES = (
-    ("LICENSE", "csgo_gc/editor/licenses/MIT.txt"),
-    ("assets/OFL.txt", "csgo_gc/editor/licenses/GCEditorMono-OFL.txt"),
-)
+LICENSES = (("LICENSE", "csgo_gc/editor/licenses/MIT.txt"),)
 
 
 def main():
