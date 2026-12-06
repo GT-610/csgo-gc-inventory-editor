@@ -324,6 +324,7 @@ impl InventoryView {
                     Message::CancelBulkSkinAdd,
                 )
                 .body(bulk_skin_template_choices(state.selected_template))
+                .details(vec![tr!("bulk-skin-template-hint")])
                 .show_over(content);
             }
             return Dialog::new(
@@ -833,13 +834,16 @@ impl InventoryView {
         };
         let added_count = batch.len();
         let result = append_batch_and_save(state, batch, CsgoInventoryEditor::save_inventory);
-        if state.record_result(result, "save inventory").is_some() {
-            state.status_message =
-                Some(tr!("bulk-skin-added").replace("%1", &added_count.to_string()));
-            self.active = None;
-            self.refresh(state);
+        if state.record_result(result, "save inventory").is_none() {
+            // The rollback already restored the inventory. Keep the picker and
+            // the selection so a transient write failure can be retried without
+            // reselecting every skin.
+            return;
         }
+        state.status_message = Some(tr!("bulk-skin-added").replace("%1", &added_count.to_string()));
+        self.active = None;
         self.cancel_bulk_skin_add(state);
+        self.refresh(state);
     }
 
     fn cancel_bulk_skin_add(&mut self, state: &mut CsgoInventoryEditor) {
@@ -1710,6 +1714,34 @@ mod tests {
 
         assert_eq!(result, Err("simulated write failure".into()));
         assert_eq!(state.inventory.items, original);
+    }
+
+    #[test]
+    fn failed_bulk_skin_save_keeps_the_pending_selection() {
+        let mut state = state_with(vec![item(1, 1)]);
+        let mut view = InventoryView::default();
+        view.bulk_skin_add = Some(BulkSkinAddState {
+            template: Some(ItemTemplate::NormalWeapon),
+            weapon_def_index: None,
+            selected_skins: BTreeSet::from([(7, 17)]),
+        });
+        state.open_select_window(
+            SelectWindowPurpose::BulkSkinPaintKit,
+            "paint kits".into(),
+            "id".into(),
+            "name".into(),
+            vec![("7:17".into(), "skin".into(), None)],
+        );
+
+        // The test state has no game directory, so the save cannot succeed.
+        view.update(&mut state, Message::ConfirmBulkSkinAdd);
+
+        let bulk = view.bulk_skin_add.as_ref().expect("selection is kept");
+        assert_eq!(bulk.template, Some(ItemTemplate::NormalWeapon));
+        assert!(bulk.selected_skins.contains(&(7, 17)));
+        assert!(state.select_window_open);
+        assert!(state.status_message.is_some());
+        assert_eq!(state.inventory.items, vec![item(1, 1)]);
     }
 
     #[test]
