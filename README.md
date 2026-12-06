@@ -2,15 +2,17 @@
 
 # CSGO GC Inventory Editor
 
-A portable desktop editor for the [GT-610/csgo-gc](https://github.com/GT-610/csgo-gc) inventory and configuration files. The editor is designed to run directly from the game directory without an installer.
+A portable desktop editor for the [GT-610/csgo-gc](https://github.com/GT-610/csgo-gc) inventory and configuration files. The editor runs directly from the game directory and needs no installer.
 
 ## Download and run
 
-Download the ZIP for your operating system and CPU from the [latest rolling release](https://github.com/GT-610/csgo-gc-inventory-editor/releases/tag/release). Extract the ZIP into the game directory containing `csgo/` and `csgo_gc/`, then run the editor executable from there.
+Download the ZIP for your operating system and CPU from the [latest rolling release](https://github.com/GT-610/csgo-gc-inventory-editor/releases/tag/release).
 
-The editor reads game data relative to its executable and writes only the inventory, config, and editor data it is asked to update. It does not patch the game executable or require administrator privileges. Back up important files before editing, and avoid editing the same files in the game and editor at the same time.
+Extract the ZIP directly into the game directory that contains `csgo/` and `csgo_gc/`, so the executable sits next to those folders, then run it from there. The editor locates game data relative to its own executable.
 
-See [portable packaging notes](docs/PACKAGING.md) for package contents and build details.
+The archive contains the editor executable and the MIT license notice under `csgo_gc/editor/licenses/`. It ships no game files, no inventory or config, and no user settings or caches. The editor writes local settings and optional downloaded metadata under `csgo_gc/editor/` only when you use those features.
+
+Back up your inventory and config before editing, and avoid editing the same files in the game and the editor at the same time. The editor saves through a temporary file and refuses to overwrite a file that changed on disk since it was loaded.
 
 ## Features
 
@@ -20,30 +22,50 @@ See [portable packaging notes](docs/PACKAGING.md) for package contents and build
 - Connect to the fork's Source RCON server to list, find, inspect, add, remove, and save items.
 - Edit supported `config.txt` fields while preserving unmodelled inventory and config data.
 - English and Simplified Chinese interface, light/dark/system themes, and optional online game-data updates.
-- Snapshot-checked, atomic file saves help prevent overwriting changes made by another process.
 
 ## Supported platforms
-
-Portable builds are provided for:
 
 - Windows x64
 - macOS Intel (x86-64)
 - macOS Apple Silicon (ARM64)
 - Linux x64 on glibc-based systems with an X11 or Wayland desktop session
 
-The interface uses CPU rendering and the operating system's installed fonts; it does not require a particular GPU API such as DirectX, Metal, or Vulkan, and it does not bundle a font. Rendering requires a system font that covers the text: Windows and macOS already include CJK coverage, while Linux needs a CJK-capable font (such as Noto Sans CJK) for the Simplified Chinese interface. macOS builds are unsigned, so macOS may require you to approve opening the downloaded application.
+The interface uses CPU rendering and the fonts already installed on your system; it does not require a particular GPU API such as DirectX, Metal, or Vulkan, and it bundles no font of its own. Rendering therefore needs an installed font that covers the text: Windows and macOS already include CJK coverage, while Linux needs a CJK-capable font such as Noto Sans CJK for the Simplified Chinese interface.
 
-## Build and test
+The macOS builds are unsigned, so macOS may ask you to confirm before opening a downloaded build. On macOS and Linux, keep the executable bit when extracting, or restore it with `chmod +x csgo-inventory-editor`.
 
-Install the stable Rust toolchain and the platform dependencies described in [portable packaging notes](docs/PACKAGING.md). From the repository root:
+## Build from source
+
+Install the stable Rust toolchain with [rustup](https://rustup.rs), then clone the repository:
 
 ```bash
-cargo build --locked
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
+git clone https://github.com/GT-610/csgo-gc-inventory-editor
+cd csgo-gc-inventory-editor
 ```
 
-Build a release package for your platform with `scripts/package.py`; see the packaging notes for the Windows example and CI matrix.
+Build an optimized binary with `cargo build --locked --release`. The result is `target/release/csgo-inventory-editor`, or `csgo-inventory-editor.exe` on Windows. Copy that file into the game directory, next to `csgo/` and `csgo_gc/`, and run it from there. A debug build works the same way via `cargo build --locked`.
+
+### Platform requirements
+
+- **Windows x64**: the Visual Studio C++ build tools, which provide the MSVC linker. To produce a binary that runs without the Visual C++ redistributable, build with the static C runtime:
+  ```powershell
+  $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+  cargo build --locked --release
+  ```
+- **macOS**: the Xcode command line tools (`xcode-select --install`). The build is unsigned; sign it yourself if you need to distribute it.
+- **Linux x64**: a C toolchain plus the development packages for Fontconfig, Wayland, X11/XCB, and xkbcommon. On Debian or Ubuntu:
+  ```bash
+  sudo apt-get install pkg-config libfontconfig1-dev libwayland-dev \
+    libx11-xcb-dev libxkbcommon-x11-dev
+  ```
+
+### Tests and lints
+
+```bash
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
 
 ## License
 
