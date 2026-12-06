@@ -306,3 +306,15 @@ tab-overview = 全部物品
 
 select-template-hint = 请选择新物品的模板。
 modal-discard-title = 未保存的修改
+
+btn-add-multiple-skins = 批量添加皮肤
+bulk-skin-template-title = 选择皮肤模板
+bulk-skin-template-hint = 每个选项都会创建为一个独立物品。使用在线目录可混选不同武器；离线时每批请选择一种武器。
+bulk-skin-template-required = 请选择普通武器或 StatTrak 武器模板。
+bulk-skin-no-weapons = 当前物品数据中没有找到武器定义。
+bulk-skin-no-paint-kits = 此武器没有可选涂装。
+bulk-skin-select-weapon = 选择武器
+bulk-skin-select-paint-kits = 选择要添加的涂装
+bulk-skin-selected = 已选皮肤
+bulk-skin-add-selected = 添加已选项
+bulk-skin-added = 已添加 %1 个皮肤。

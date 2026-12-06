@@ -114,6 +114,7 @@ impl Desktop {
                 self.inventory.refresh(state);
             }
             Message::Navigate(page) => {
+                self.inventory.cancel_bulk_skin_add_if_open(state);
                 state.current_page = page;
                 state.close_select_window();
             }
