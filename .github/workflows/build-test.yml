@@ -21,17 +21,21 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            name: Windows x64
             target: x86_64-pc-windows-msvc
             executable: csgo-inventory-editor.exe
           # One macOS runner builds both architectures: `macos-15` is Apple
           # Silicon, and the Intel target cross-compiles on it. This halves the
           # scarce macOS runner usage.
           - os: macos-15
+            name: macOS arm64 + x86_64
             targets: aarch64-apple-darwin,x86_64-apple-darwin
           - os: ubuntu-latest
+            name: Linux x64
             target: x86_64-unknown-linux-gnu
             executable: csgo-inventory-editor
     runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
 
     steps:
       - uses: actions/checkout@v7
