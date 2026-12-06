@@ -23,19 +23,18 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             executable: csgo-inventory-editor.exe
+          # One macOS runner builds both architectures: `macos-15` is Apple
+          # Silicon, and the Intel target cross-compiles on it. This halves the
+          # scarce macOS runner usage.
           - os: macos-15
-            target: x86_64-apple-darwin
-            executable: csgo-inventory-editor
-          - os: macos-15
-            target: aarch64-apple-darwin
-            executable: csgo-inventory-editor
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             executable: csgo-inventory-editor
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -46,45 +45,74 @@ jobs:
           sudo apt-get install --no-install-recommends -y \
             pkg-config libfontconfig1-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
 
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal --component clippy --component rustfmt --target ${{ matrix.target }} --no-self-update
+      - name: Resolve target list
+        id: targets
+        shell: bash
+        run: |
+          targets="${{ matrix.targets || matrix.target }}"
+          echo "list=$targets" >> "$GITHUB_OUTPUT"
+          first="${targets%%,*}"
+          echo "first=$first" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v5
+      - name: Install stable Rust
+        shell: bash
+        run: |
+          args=()
+          IFS=',' read -ra list <<< "${{ steps.targets.outputs.list }}"
+          for target in "${list[@]}"; do
+            args+=(--target "$target")
+          done
+          rustup toolchain install stable --profile minimal \
+            --component clippy --component rustfmt "${args[@]}" --no-self-update
+
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ matrix.target }}-cargo-${{ hashFiles('Cargo.lock') }}
+          key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: Check formatting
         if: runner.os == 'Windows'
         run: cargo fmt --all -- --check
 
       - name: Run tests
-        run: cargo test --locked --target ${{ matrix.target }}
+        run: cargo test --locked --target ${{ steps.targets.outputs.first }}
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+        run: cargo clippy --locked --all-targets --target ${{ steps.targets.outputs.first }} -- -D warnings
 
-      - name: Build release binary
+      - name: Build release binaries
+        shell: bash
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: |
+          IFS=',' read -ra list <<< "${{ steps.targets.outputs.list }}"
+          for target in "${list[@]}"; do
+            cargo build --locked --release --target "$target"
+          done
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
-      - name: Package and verify portable ZIP
+      - name: Package and verify portable ZIPs
         shell: bash
         run: |
-          python scripts/package.py --target ${{ matrix.target }} \
-            --binary target/${{ matrix.target }}/release/${{ matrix.executable }}
-          python -m zipfile -t dist/csgo-inventory-editor-${{ matrix.target }}.zip
+          IFS=',' read -ra list <<< "${{ steps.targets.outputs.list }}"
+          for target in "${list[@]}"; do
+            case "$target" in
+              *-windows-msvc) executable=csgo-inventory-editor.exe ;;
+              *) executable=csgo-inventory-editor ;;
+            esac
+            python scripts/package.py --target "$target" \
+              --binary "target/$target/release/$executable"
+            python -m zipfile -t "dist/csgo-inventory-editor-$target.zip"
+          done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: csgo-inventory-editor-${{ matrix.target }}
-          path: dist/csgo-inventory-editor-${{ matrix.target }}.zip
+          name: csgo-inventory-editor-${{ matrix.os }}
+          path: dist/csgo-inventory-editor-*.zip
           if-no-files-found: error
           compression-level: 0

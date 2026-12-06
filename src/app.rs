@@ -1322,28 +1322,37 @@ mod tests {
     }
 
     /// Sanity check: the probe must see the channel still open when the guard
-    /// notifies under the pre-fix shape, where `tx` stays captured and is
-    /// therefore dropped only after the guard.
+    /// notifies if the sender outlives the guard.
+    ///
+    /// The sender is held in an outer scope and the guard in an inner one, so
+    /// the guard notifies while the channel is still open. A second channel then
+    /// holds the worker until the observer has checked, which keeps the result
+    /// deterministic. A payload would prove nothing: `try_recv` returns buffered
+    /// data even after the sender has dropped.
     #[test]
-    fn captured_sender_is_detected_as_the_wrong_order() {
+    fn a_sender_outliving_the_guard_is_observed_as_an_open_channel() {
         let (tx, rx) = mpsc::channel::<u8>();
         let (notify, mut events) = crate::ui::test_channel();
+        let (release, released) = mpsc::channel::<()>();
 
         let worker = std::thread::spawn(move || {
-            let _done = WorkerDone(Some(notify));
-            // `tx` is captured, so it outlives every closure local and drops
-            // after the guard. This is the shape the workers had before the fix.
-            let _ = tx.send(1u8);
+            let _sender = tx;
+            {
+                let _done = WorkerDone(Some(notify));
+            }
+            // The guard has already notified and the sender is still alive, so
+            // the desktop would read `Empty`. Wait for the observer to confirm.
+            let _ = released.recv();
         });
 
         wait_for_notification(&mut events);
-        // The guard notified while the sender was still alive, so the desktop
-        // would have read `Empty` and gone back to sleep. Drain the value the
-        // worker sent to prove the channel was open at notification time.
-        assert!(
-            matches!(rx.try_recv(), Ok(1u8)),
-            "the pre-fix shape must leave the channel open when the guard notifies"
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "a sender outliving the guard must leave the channel open when it notifies"
         );
+
+        drop(release);
         worker.join().unwrap();
     }
 
