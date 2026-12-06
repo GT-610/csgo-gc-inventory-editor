@@ -4,8 +4,8 @@ use crate::inventory::storage::{
     ATTRIBUTE_STORAGE_MODIFIED_AT, STORAGE_UNIT_DEF_INDEX,
 };
 use crate::inventory::{
-    ATTRIBUTE_CUSTOM_NAME, AVAILABLE_ATTRIBUTES, Item, ItemAttribute, get_attribute_default_value,
-    get_attribute_fluent_key, get_attribute_value_display_name,
+    ATTRIBUTE_CUSTOM_NAME, AVAILABLE_ATTRIBUTES, Inventory, Item, ItemAttribute,
+    get_attribute_default_value, get_attribute_fluent_key, get_attribute_value_display_name,
 };
 use crate::tr;
 use crate::ui::dialog::Dialog;
@@ -13,6 +13,7 @@ use iced::widget::{
     button, column, container, pick_list, responsive, row, scrollable, text, text_input,
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Padding};
+use std::collections::BTreeSet;
 
 const ITEMS_PER_PAGE: usize = 60;
 
@@ -37,12 +38,18 @@ pub(crate) enum InventoryMessage {
     ConfirmClose,
     DismissClose,
     StartCreate,
+    StartBulkSkinAdd,
     ChooseTemplate(ItemTemplate),
+    ChooseBulkSkinTemplate(ItemTemplate),
     ConfirmTemplate,
+    ConfirmBulkSkinTemplate,
     CancelCreate,
+    CancelBulkSkinAdd,
     ShowPicker(SelectWindowPurpose, u64, Option<u32>),
     DismissPicker,
     Pick(usize),
+    ToggleBulkSkin(u32, u32),
+    ConfirmBulkSkinAdd,
     Level(u64, String),
     Quality(u64, u32),
     Rarity(u64, u32),
@@ -57,6 +64,13 @@ pub(crate) enum InventoryMessage {
 }
 
 #[derive(Default)]
+struct BulkSkinAddState {
+    template: Option<ItemTemplate>,
+    weapon_def_index: Option<u32>,
+    selected_skins: BTreeSet<(u32, u32)>,
+}
+
+#[derive(Default)]
 pub(crate) struct InventoryView {
     active: Option<u64>,
     query: String,
@@ -66,6 +80,7 @@ pub(crate) struct InventoryView {
     diagnostics: bool,
     /// A tab whose unsaved edits are waiting for a discard confirmation.
     closing: Option<u64>,
+    bulk_skin_add: Option<BulkSkinAddState>,
 }
 
 impl InventoryView {
@@ -134,13 +149,35 @@ impl InventoryView {
                 state.selected_template = None;
                 state.show_template_modal = true;
             }
+            Message::StartBulkSkinAdd if state.can_edit_inventory() => {
+                self.active = None;
+                self.bulk_skin_add = Some(BulkSkinAddState {
+                    template: Some(ItemTemplate::NormalWeapon),
+                    ..BulkSkinAddState::default()
+                });
+                state.selected_template = Some(ItemTemplate::NormalWeapon);
+                state.show_template_modal = true;
+            }
             Message::CancelCreate => {
                 self.active = None;
                 state.selected_template = None;
                 state.show_template_modal = false;
             }
+            Message::CancelBulkSkinAdd => self.cancel_bulk_skin_add(state),
             Message::ChooseTemplate(template) if state.can_edit_inventory() => {
                 state.selected_template = Some(template);
+            }
+            Message::ChooseBulkSkinTemplate(template)
+                if state.can_edit_inventory()
+                    && matches!(
+                        template,
+                        ItemTemplate::NormalWeapon | ItemTemplate::StatTrakWeapon
+                    ) =>
+            {
+                state.selected_template = Some(template);
+                if let Some(bulk) = self.bulk_skin_add.as_mut() {
+                    bulk.template = Some(template);
+                }
             }
             Message::ConfirmTemplate if state.can_edit_inventory() => {
                 state.show_template_modal = false;
@@ -154,8 +191,24 @@ impl InventoryView {
                 };
                 self.show_picker(state, purpose, None, None);
             }
+            Message::ConfirmBulkSkinTemplate if state.can_edit_inventory() => {
+                self.open_bulk_skin_selector(state);
+            }
+            Message::ToggleBulkSkin(weapon, paint_index) if state.can_edit_inventory() => {
+                if let Some(bulk) = self.bulk_skin_add.as_mut()
+                    && !bulk.selected_skins.remove(&(weapon, paint_index))
+                {
+                    bulk.selected_skins.insert((weapon, paint_index));
+                }
+            }
+            Message::ConfirmBulkSkinAdd if state.can_edit_inventory() => {
+                self.add_selected_skins(state);
+            }
             Message::ShowPicker(purpose, id, attribute) if state.can_edit_inventory() => {
                 self.show_picker(state, purpose, Some(id), attribute);
+            }
+            Message::DismissPicker if self.bulk_skin_add.is_some() => {
+                self.cancel_bulk_skin_add(state);
             }
             Message::DismissPicker => state.close_select_window(),
             Message::Pick(index) => self.pick(state, index),
@@ -225,8 +278,13 @@ impl InventoryView {
         } else {
             let add = button(text(tr!("btn-add-item")))
                 .on_press_maybe(state.can_edit_inventory().then_some(Message::StartCreate));
+            let add_skins = button(text(tr!("btn-add-multiple-skins"))).on_press_maybe(
+                state
+                    .can_edit_inventory()
+                    .then_some(Message::StartBulkSkinAdd),
+            );
             let search = text_input(&tr!("search"), &self.query).on_input(Message::Search);
-            let header = row![search, add].spacing(8);
+            let header = row![search, add, add_skins].spacing(8);
             if self.filtered.is_empty() {
                 page.push(header)
                     .push(text(tr!("no-search-results")))
@@ -256,6 +314,18 @@ impl InventoryView {
         content: Element<'a, Message>,
     ) -> Element<'a, Message> {
         if state.show_template_modal && state.can_edit_inventory() {
+            if self.bulk_skin_add.is_some() {
+                return Dialog::new(
+                    tr!("bulk-skin-template-title"),
+                    tr!("bulk-skin-template-hint"),
+                    tr!("btn-confirm"),
+                    tr!("btn-cancel"),
+                    Message::ConfirmBulkSkinTemplate,
+                    Message::CancelBulkSkinAdd,
+                )
+                .body(bulk_skin_template_choices(state.selected_template))
+                .show_over(content);
+            }
             return Dialog::new(
                 tr!("select-template"),
                 tr!("select-template-hint"),
@@ -356,7 +426,10 @@ impl InventoryView {
         )
     }
 
-    pub(crate) fn picker<'a>(&self, state: &'a CsgoInventoryEditor) -> Element<'a, Message> {
+    pub(crate) fn picker<'a>(&'a self, state: &'a CsgoInventoryEditor) -> Element<'a, Message> {
+        if state.select_window_purpose == Some(SelectWindowPurpose::BulkSkinPaintKit) {
+            return self.bulk_skin_picker(state);
+        }
         let query = state.select_window_search.trim().to_lowercase();
         let all: Vec<_> = state
             .select_window_items
@@ -426,6 +499,84 @@ impl InventoryView {
             ]
             .spacing(12),
             scrollable(column(entries).spacing(3).padding([0, 10])).height(Fill),
+        ]
+        .spacing(10)
+        .height(Fill)
+        .into()
+    }
+
+    fn bulk_skin_picker<'a>(&'a self, state: &'a CsgoInventoryEditor) -> Element<'a, Message> {
+        let query = state.select_window_search.trim().to_lowercase();
+        let all: Vec<_> = state
+            .select_window_items
+            .iter()
+            .enumerate()
+            .filter(|(_, (id, name, _))| {
+                query.is_empty()
+                    || id.to_lowercase().contains(&query)
+                    || name.to_lowercase().contains(&query)
+            })
+            .collect();
+        let page = self.picker_page.min(last_page(all.len()));
+        let selected_count = self
+            .bulk_skin_add
+            .as_ref()
+            .map_or(0, |bulk| bulk.selected_skins.len());
+        let selected_weapon = self
+            .bulk_skin_add
+            .as_ref()
+            .and_then(|bulk| bulk.weapon_def_index);
+        let entries: Vec<Element<'a, Message>> = page_slice(&all, page)
+            .iter()
+            .map(|&(_, (id, name, _))| {
+                let Some((weapon, paint_index)) = parse_bulk_skin_key(id, selected_weapon) else {
+                    return text(format!("{id} · {name}")).into();
+                };
+                let selected = self
+                    .bulk_skin_add
+                    .as_ref()
+                    .is_some_and(|bulk| bulk.selected_skins.contains(&(weapon, paint_index)));
+                button(
+                    row![
+                        text(if selected { "✓" } else { "" }).width(24),
+                        text(format!("{weapon}:{paint_index}")).width(105),
+                        text(name).width(Fill),
+                    ]
+                    .spacing(12),
+                )
+                .style(if selected {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .on_press(Message::ToggleBulkSkin(weapon, paint_index))
+                .width(Fill)
+                .into()
+            })
+            .collect();
+        let item_list: Element<'a, Message> = if all.is_empty() {
+            text(tr!("no-search-results")).into()
+        } else {
+            scrollable(column(entries).spacing(3).padding([0, 10]))
+                .height(Fill)
+                .into()
+        };
+
+        column![
+            row![
+                text(&state.select_window_title).size(22).width(Fill),
+                button(text(tr!("btn-cancel"))).on_press(Message::DismissPicker)
+            ]
+            .spacing(8),
+            text_input(&tr!("search"), &state.select_window_search).on_input(Message::SearchPicker),
+            text(format!("{}: {selected_count}", tr!("bulk-skin-selected"))),
+            page_controls(page, all.len(), Message::PickerPage),
+            item_list,
+            button(text(format!(
+                "{} ({selected_count})",
+                tr!("bulk-skin-add-selected")
+            )))
+            .on_press_maybe((selected_count > 0).then_some(Message::ConfirmBulkSkinAdd)),
         ]
         .spacing(10)
         .height(Fill)
@@ -578,6 +729,132 @@ impl InventoryView {
         }
     }
 
+    fn open_bulk_skin_selector(&mut self, state: &mut CsgoInventoryEditor) {
+        let Some(bulk) = self.bulk_skin_add.as_mut() else {
+            return;
+        };
+        let Some(template) = state.selected_template.take().or(bulk.template) else {
+            state.status_message = Some(tr!("bulk-skin-template-required"));
+            return;
+        };
+        if !matches!(
+            template,
+            ItemTemplate::NormalWeapon | ItemTemplate::StatTrakWeapon
+        ) {
+            state.status_message = Some(tr!("bulk-skin-template-required"));
+            return;
+        }
+        bulk.template = Some(template);
+        state.show_template_modal = false;
+
+        let catalog = state.create_all_skin_select_list();
+        if !catalog.is_empty() {
+            bulk.weapon_def_index = None;
+            bulk.selected_skins.clear();
+            state.open_select_window(
+                SelectWindowPurpose::BulkSkinPaintKit,
+                tr!("bulk-skin-select-paint-kits"),
+                tr!("header-paintkit-id"),
+                tr!("header-paintkit-name"),
+                catalog,
+            );
+            state.select_window_for_item = None;
+            state.select_window_for_attr = None;
+            self.picker_page = 0;
+            return;
+        }
+
+        let weapons = state.create_weapon_select_list();
+        if weapons.is_empty() {
+            state.status_message = Some(tr!("bulk-skin-no-weapons"));
+            self.cancel_bulk_skin_add(state);
+            return;
+        }
+        state.open_select_window(
+            SelectWindowPurpose::BulkSkinWeapon,
+            tr!("bulk-skin-select-weapon"),
+            tr!("header-item-id"),
+            tr!("header-item-name"),
+            weapons,
+        );
+        state.select_window_for_item = None;
+        state.select_window_for_attr = None;
+        self.picker_page = 0;
+    }
+
+    fn open_bulk_skin_paint_picker(&mut self, state: &mut CsgoInventoryEditor, weapon: u32) {
+        let Some(bulk) = self.bulk_skin_add.as_mut() else {
+            return;
+        };
+        bulk.weapon_def_index = Some(weapon);
+        bulk.selected_skins.clear();
+        let skins = state.create_skin_select_list_for_weapon(weapon);
+        if skins.is_empty() {
+            state.status_message = Some(tr!("bulk-skin-no-paint-kits"));
+            self.cancel_bulk_skin_add(state);
+            return;
+        }
+        state.open_select_window(
+            SelectWindowPurpose::BulkSkinPaintKit,
+            tr!("bulk-skin-select-paint-kits"),
+            tr!("header-paintkit-id"),
+            tr!("header-paintkit-name"),
+            skins,
+        );
+        state.select_window_for_item = None;
+        state.select_window_for_attr = None;
+        self.picker_page = 0;
+    }
+
+    fn add_selected_skins(&mut self, state: &mut CsgoInventoryEditor) {
+        let Some(bulk) = self.bulk_skin_add.as_ref() else {
+            return;
+        };
+        let Some(template) = bulk.template else {
+            return;
+        };
+        let selected = bulk.selected_skins.iter().copied().collect::<Vec<_>>();
+        if selected.is_empty() {
+            return;
+        }
+
+        let batch = match build_skin_batch(
+            &state.inventory,
+            template,
+            &selected,
+            |def_index, paint_index| state.get_skin_rarity(def_index, paint_index),
+        ) {
+            Ok(batch) => batch,
+            Err(error) => {
+                state.status_message = Some(error);
+                self.cancel_bulk_skin_add(state);
+                return;
+            }
+        };
+        let added_count = batch.len();
+        let result = append_batch_and_save(state, batch, CsgoInventoryEditor::save_inventory);
+        if state.record_result(result, "save inventory").is_some() {
+            state.status_message =
+                Some(tr!("bulk-skin-added").replace("%1", &added_count.to_string()));
+            self.active = None;
+            self.refresh(state);
+        }
+        self.cancel_bulk_skin_add(state);
+    }
+
+    fn cancel_bulk_skin_add(&mut self, state: &mut CsgoInventoryEditor) {
+        self.bulk_skin_add = None;
+        state.selected_template = None;
+        state.show_template_modal = false;
+        state.close_select_window();
+    }
+
+    pub(crate) fn cancel_bulk_skin_add_if_open(&mut self, state: &mut CsgoInventoryEditor) {
+        if self.bulk_skin_add.is_some() {
+            self.cancel_bulk_skin_add(state);
+        }
+    }
+
     fn show_picker(
         &mut self,
         state: &mut CsgoInventoryEditor,
@@ -641,6 +918,7 @@ impl InventoryView {
                 id.map(|id| state.create_missing_attribute_select_list(id))
                     .unwrap_or_default(),
             ),
+            BulkSkinWeapon | BulkSkinPaintKit => return,
         };
         state.open_select_window(
             purpose,
@@ -680,6 +958,10 @@ impl InventoryView {
                     state.rcon_ui.give_rarity = rarity;
                 }
             }
+            BulkSkinWeapon if state.can_edit_inventory() => {
+                self.open_bulk_skin_paint_picker(state, number);
+            }
+            BulkSkinWeapon | BulkSkinPaintKit => {}
             _ if !state.can_edit_inventory() => {}
             AddWeaponCase | AddItem => self.create_item(state, purpose, number),
             SelectMusicDef if target.is_none() => self.create_item(state, purpose, number),
@@ -776,6 +1058,62 @@ impl InventoryView {
     }
 }
 
+fn parse_bulk_skin_key(value: &str, selected_weapon: Option<u32>) -> Option<(u32, u32)> {
+    if let Some(weapon) = selected_weapon {
+        return Some((weapon, value.parse().ok()?));
+    }
+    let (weapon, paint) = value.split_once(':')?;
+    Some((weapon.parse().ok()?, paint.parse().ok()?))
+}
+
+fn build_skin_batch(
+    inventory: &Inventory,
+    template: ItemTemplate,
+    skins: &[(u32, u32)],
+    mut rarity_for: impl FnMut(u32, u32) -> Option<u32>,
+) -> Result<Vec<Item>, String> {
+    if !matches!(
+        template,
+        ItemTemplate::NormalWeapon | ItemTemplate::StatTrakWeapon
+    ) {
+        return Err(tr!("bulk-skin-template-required"));
+    }
+
+    let mut next_id = inventory.try_next_item_id();
+    let mut items = Vec::with_capacity(skins.len());
+    for (index, (weapon_def_index, paint_index)) in skins.iter().copied().enumerate() {
+        let id = next_id.ok_or_else(|| tr!("inventory-id-exhausted"))?;
+        let mut item = template.create_item(id, weapon_def_index);
+        item.attributes
+            .insert(ItemAttribute::SkinPaintIndex.id(), paint_index.to_string());
+        if let Some(rarity) = rarity_for(weapon_def_index, paint_index) {
+            item.rarity = rarity;
+        }
+        items.push(item);
+
+        if index + 1 < skins.len() {
+            next_id = id
+                .checked_add(1)
+                .filter(|&next| next <= crate::inventory::models::MAX_OFFLINE_ITEM_ID);
+        }
+    }
+    Ok(items)
+}
+
+fn append_batch_and_save(
+    state: &mut CsgoInventoryEditor,
+    batch: Vec<Item>,
+    save: impl FnOnce(&mut CsgoInventoryEditor) -> Result<(), String>,
+) -> Result<(), String> {
+    let previous_size = state.inventory.items.len();
+    state.inventory.items.extend(batch);
+    if let Err(error) = save(state) {
+        state.inventory.items.truncate(previous_size);
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn draft_from(item: &Item) -> EditItemState {
     let mut attributes = item.attributes.clone();
     attributes.retain(|&key, _| key != ATTRIBUTE_CUSTOM_NAME && !is_storage_attribute(key));
@@ -812,6 +1150,28 @@ fn template_choices<'a>(selected: Option<ItemTemplate>) -> Element<'a, Message> 
                 })
                 .width(Fill)
                 .on_press(Message::ChooseTemplate(template)),
+        );
+    }
+    list.into()
+}
+
+fn bulk_skin_template_choices<'a>(selected: Option<ItemTemplate>) -> Element<'a, Message> {
+    use ItemTemplate::{NormalWeapon, StatTrakWeapon};
+    let current = selected.unwrap_or(NormalWeapon);
+    let mut list = column![].spacing(4);
+    for (template, label) in [
+        (NormalWeapon, "template-normal-weapon"),
+        (StatTrakWeapon, "template-stattrack-weapon"),
+    ] {
+        list = list.push(
+            button(text(tr!(label)))
+                .style(if current == template {
+                    button::primary
+                } else {
+                    button::secondary
+                })
+                .width(Fill)
+                .on_press(Message::ChooseBulkSkinTemplate(template)),
         );
     }
     list.into()
@@ -1246,6 +1606,110 @@ mod tests {
             def_index: 7,
             ..Item::default()
         }
+    }
+
+    #[test]
+    fn bulk_skin_keys_support_global_and_single_weapon_lists() {
+        assert_eq!(parse_bulk_skin_key("7:44", None), Some((7, 44)));
+        assert_eq!(parse_bulk_skin_key("44", Some(7)), Some((7, 44)));
+        assert_eq!(parse_bulk_skin_key("bad", Some(7)), None);
+        assert_eq!(parse_bulk_skin_key("7:bad", None), None);
+    }
+
+    #[test]
+    fn bulk_skin_batch_creates_distinct_items_with_paint_and_rarity() {
+        let inventory = Inventory {
+            items: vec![item(8, 1)],
+            ..Inventory::default()
+        };
+        let batch = build_skin_batch(
+            &inventory,
+            ItemTemplate::NormalWeapon,
+            &[(7, 17), (9, 32)],
+            |_, paint_index| Some(paint_index + 1),
+        )
+        .unwrap();
+
+        assert_eq!(
+            batch.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![9, 10]
+        );
+        assert_eq!(
+            batch.iter().map(|item| item.def_index).collect::<Vec<_>>(),
+            vec![7, 9]
+        );
+        assert_eq!(
+            batch[0].attributes.get(&ItemAttribute::SkinPaintIndex.id()),
+            Some(&"17".to_string())
+        );
+        assert_eq!(
+            batch[1].attributes.get(&ItemAttribute::SkinPaintIndex.id()),
+            Some(&"32".to_string())
+        );
+        assert_eq!(batch[0].rarity, 18);
+        assert_eq!(batch[1].rarity, 33);
+        assert_eq!(
+            batch[0].inventory,
+            crate::inventory::INVENTORY_UNACKNOWLEDGED_INVALID
+        );
+        assert_eq!(batch[0].quality, 4);
+    }
+
+    #[test]
+    fn bulk_skin_batch_honors_stattrak_template() {
+        let batch = build_skin_batch(
+            &Inventory::default(),
+            ItemTemplate::StatTrakWeapon,
+            &[(7, 17)],
+            |_, _| None,
+        )
+        .unwrap();
+        assert_eq!(batch[0].quality, 9);
+        assert_eq!(
+            batch[0].attributes.get(&ItemAttribute::StatTrakCount.id()),
+            Some(&"0".to_string())
+        );
+        assert_eq!(
+            batch[0].attributes.get(&ItemAttribute::StatTrakType.id()),
+            Some(&"0".to_string())
+        );
+    }
+
+    #[test]
+    fn bulk_skin_batch_fails_before_returning_partial_items_when_ids_are_exhausted() {
+        let inventory = Inventory {
+            items: vec![item(crate::inventory::models::MAX_OFFLINE_ITEM_ID - 1, 1)],
+            ..Inventory::default()
+        };
+        let original = inventory.clone();
+        let result = build_skin_batch(
+            &inventory,
+            ItemTemplate::NormalWeapon,
+            &[(7, 17), (7, 32)],
+            |_, _| None,
+        );
+
+        assert_eq!(result, Err(tr!("inventory-id-exhausted")));
+        assert_eq!(inventory, original);
+    }
+
+    #[test]
+    fn failed_bulk_skin_save_restores_the_original_inventory() {
+        let mut state = state_with(vec![item(1, 1)]);
+        let original = state.inventory.items.clone();
+        let batch = build_skin_batch(
+            &state.inventory,
+            ItemTemplate::NormalWeapon,
+            &[(7, 17), (7, 32)],
+            |_, _| None,
+        )
+        .unwrap();
+
+        let result =
+            append_batch_and_save(&mut state, batch, |_| Err("simulated write failure".into()));
+
+        assert_eq!(result, Err("simulated write failure".into()));
+        assert_eq!(state.inventory.items, original);
     }
 
     #[test]

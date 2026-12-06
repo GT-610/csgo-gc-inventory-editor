@@ -271,6 +271,60 @@ impl DataProvider {
         }
     }
 
+    pub fn create_all_skin_select_list(&self) -> Vec<(String, String, Option<String>)> {
+        let DataProvider::Online {
+            data, items_game, ..
+        } = self
+        else {
+            return Vec::new();
+        };
+        let Some(inventory) = data.inventory.as_ref() else {
+            return Vec::new();
+        };
+
+        let mut items = Vec::new();
+        for (weapon_id, skins) in &inventory.skins {
+            let Ok(weapon_id) = weapon_id.parse::<u32>() else {
+                continue;
+            };
+            let Some(weapon) = items_game.items.get(&weapon_id) else {
+                continue;
+            };
+            if !weapon
+                .item_class
+                .as_deref()
+                .is_some_and(|class| class.starts_with("weapon_"))
+            {
+                continue;
+            }
+            for (paint_id, skin) in skins {
+                let paint_id = if paint_id == "null" {
+                    0
+                } else if let Ok(paint_id) = paint_id.parse::<u32>() {
+                    paint_id
+                } else {
+                    continue;
+                };
+                if paint_id == 0 || !items_game.paint_kits.contains_key(&paint_id) {
+                    continue;
+                }
+                let color = skin.rarity.as_ref().map(|rarity| rarity.color.clone());
+                items.push((format!("{weapon_id}:{paint_id}"), skin.name.clone(), color));
+            }
+        }
+        items.sort_by_key(|(key, _, _)| {
+            key.split_once(':')
+                .map(|(weapon, paint)| {
+                    (
+                        weapon.parse::<u32>().unwrap_or(0),
+                        paint.parse::<u32>().unwrap_or(0),
+                    )
+                })
+                .unwrap_or_default()
+        });
+        items
+    }
+
     pub fn create_music_def_select_list(&self) -> Vec<(String, String, Option<String>)> {
         match self {
             DataProvider::Local {
@@ -341,4 +395,127 @@ fn build_online_select_list<'a>(
         .collect();
     items.sort_by_key(|(key, _, _)| key.parse::<u32>().unwrap_or(0));
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inventory::{GameTranslation, IGItem, IGPaintKit};
+    use crate::online_data::models::{InventoryData, InventoryRarity};
+    use std::collections::HashMap;
+
+    fn skin(name: &str) -> InventorySkinItem {
+        InventorySkinItem {
+            name: name.into(),
+            rarity: Some(InventoryRarity {
+                id: "rarity_rare".into(),
+                name: "Rare".into(),
+                color: "#4B69FF".into(),
+            }),
+            marketable: true,
+            image: String::new(),
+        }
+    }
+
+    fn item(item_class: &str) -> IGItem {
+        IGItem {
+            name: "weapon_ak47".into(),
+            item_name: "#AK47".into(),
+            prefab: None,
+            item_class: Some(item_class.into()),
+            item_type_name: None,
+            inv_container_and_tools: None,
+            associated_items: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn global_skin_catalog_flattens_valid_weapon_paint_pairs() {
+        let skins = HashMap::from([
+            (
+                "7".into(),
+                HashMap::from([
+                    ("null".into(), skin("AK-47")),
+                    ("44".into(), skin("AK-47 | Redline")),
+                    ("45".into(), skin("AK-47 | Blue Laminate")),
+                    ("999".into(), skin("Missing Local Paint")),
+                ]),
+            ),
+            (
+                "8".into(),
+                HashMap::from([("44".into(), skin("Not a weapon"))]),
+            ),
+            (
+                "99".into(),
+                HashMap::from([("44".into(), skin("Unknown weapon"))]),
+            ),
+        ]);
+        let inventory = InventoryData {
+            skins,
+            crates: HashMap::new(),
+            collectibles: HashMap::new(),
+            stickers: HashMap::new(),
+            graffiti: HashMap::new(),
+            music_kits: HashMap::new(),
+            keychains: HashMap::new(),
+            highlights: HashMap::new(),
+            agents: HashMap::new(),
+            patches: HashMap::new(),
+            keys: HashMap::new(),
+            sticker_slabs: HashMap::new(),
+            tools: HashMap::new(),
+        };
+        let data = Arc::new(OnlineGameData {
+            inventory: Some(inventory),
+        });
+        let items_game = Arc::new(ItemsGame {
+            items: HashMap::from([(7, item("weapon_ak47")), (8, item("sticker"))]),
+            paint_kits: HashMap::from([
+                (
+                    44,
+                    IGPaintKit {
+                        name: "redline".into(),
+                        description_string: "Redline".into(),
+                        description_tag: "#Redline".into(),
+                    },
+                ),
+                (
+                    45,
+                    IGPaintKit {
+                        name: "blue_laminate".into(),
+                        description_string: "Blue Laminate".into(),
+                        description_tag: "#BlueLaminate".into(),
+                    },
+                ),
+            ]),
+            ..ItemsGame::default()
+        });
+        let online = DataProvider::Online {
+            data,
+            items_game: items_game.clone(),
+            translations: Arc::new(GameTranslation::default()),
+        };
+
+        assert_eq!(
+            online.create_all_skin_select_list(),
+            vec![
+                (
+                    "7:44".into(),
+                    "AK-47 | Redline".into(),
+                    Some("#4B69FF".into())
+                ),
+                (
+                    "7:45".into(),
+                    "AK-47 | Blue Laminate".into(),
+                    Some("#4B69FF".into())
+                ),
+            ]
+        );
+
+        let local = DataProvider::Local {
+            items_game,
+            translations: Arc::new(GameTranslation::default()),
+        };
+        assert!(local.create_all_skin_select_list().is_empty());
+    }
 }

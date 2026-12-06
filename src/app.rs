@@ -42,6 +42,8 @@ pub enum SelectWindowPurpose {
     SelectStickerKit,
     SelectGraffitiTint,
     AddAttribute,
+    BulkSkinWeapon,
+    BulkSkinPaintKit,
     RconItemDef,
     RconPaintKit,
 }
@@ -960,6 +962,30 @@ impl CsgoInventoryEditor {
             .collect()
     }
 
+    pub fn create_weapon_select_list(&self) -> SelectWindowItems {
+        let mut items: SelectWindowItems = self
+            .items_game
+            .items
+            .iter()
+            .filter(|(def_index, item)| {
+                **def_index != 0
+                    && item
+                        .item_class
+                        .as_deref()
+                        .is_some_and(|class| class.starts_with("weapon_"))
+            })
+            .map(|(def_index, item)| {
+                (
+                    def_index.to_string(),
+                    item.get_display_name(&self.translations),
+                    None,
+                )
+            })
+            .collect();
+        items.sort_by_key(|(id, _, _)| id.parse::<u32>().unwrap_or(0));
+        items
+    }
+
     pub fn create_weapon_case_select_list(&self) -> SelectWindowItems {
         self.data_provider
             .create_weapon_case_select_list()
@@ -1021,6 +1047,10 @@ impl CsgoInventoryEditor {
     pub fn create_skin_select_list_for_weapon(&self, weapon_id: u32) -> SelectWindowItems {
         self.data_provider
             .create_skin_select_list_for_weapon(weapon_id)
+    }
+
+    pub fn create_all_skin_select_list(&self) -> SelectWindowItems {
+        self.data_provider.create_all_skin_select_list()
     }
 
     pub fn get_skin_rarity(&self, weapon_id: u32, paint_index: u32) -> Option<u32> {

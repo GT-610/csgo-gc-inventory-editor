@@ -18,6 +18,7 @@ Back up your inventory and config before editing, and avoid editing the same fil
 
 - Browse, search, and edit inventory items, including item definitions, rarity, quality, custom names, and attributes.
 - Create items from weapon, case, and music-kit templates.
+- Select and add multiple skins in one batch; cross-weapon selection uses the online catalog, while offline batches use one weapon at a time.
 - Manage Storage Unit contents with account and capacity checks.
 - Connect to the fork's Source RCON server to list, find, inspect, add, remove, and save items.
 - Edit supported `config.txt` fields while preserving unmodelled inventory and config data.

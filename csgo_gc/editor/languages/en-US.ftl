@@ -305,3 +305,15 @@ tab-overview = All Items
 
 select-template-hint = Choose the template for the new item.
 modal-discard-title = Unsaved changes
+
+btn-add-multiple-skins = Add Multiple Skins
+bulk-skin-template-title = Choose a Skin Template
+bulk-skin-template-hint = Each selection creates a separate item. With the online catalog, you can mix weapons; offline, choose one weapon per batch.
+bulk-skin-template-required = Choose a Normal or StatTrak weapon template.
+bulk-skin-no-weapons = No weapon definitions were found in the item schema.
+bulk-skin-no-paint-kits = No paint kits are available for this weapon.
+bulk-skin-select-weapon = Select Weapon for Skins
+bulk-skin-select-paint-kits = Select Paint Kits to Add
+bulk-skin-selected = Selected skins
+bulk-skin-add-selected = Add Selected
+bulk-skin-added = Added %1 skins.
