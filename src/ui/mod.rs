@@ -18,10 +18,14 @@ use rcon_page::{RconForm, RconMessage};
 use settings_page::{SettingsForm, SettingsMessage};
 use storage_page::{StorageMessage, StorageView};
 
+/// Receives the worker-completion notifications a test worker sends.
+#[cfg(test)]
+pub(crate) type TestReceiver = mpsc::UnboundedReceiver<()>;
+
 /// An unbounded channel of the same type the desktop registers as its worker
 /// notifier, so tests can observe the notification a worker sends.
 #[cfg(test)]
-pub(crate) fn test_channel() -> (mpsc::UnboundedSender<()>, mpsc::UnboundedReceiver<()>) {
+pub(crate) fn test_channel() -> (mpsc::UnboundedSender<()>, TestReceiver) {
     mpsc::unbounded()
 }
 

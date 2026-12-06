@@ -1274,6 +1274,26 @@ impl Drop for WorkerDone {
 mod tests {
     use super::*;
 
+    /// Blocks until the guard has notified, without joining the worker first.
+    ///
+    /// Joining before checking would only observe the end state, where every
+    /// sender is closed regardless of the order the drops happened in. The
+    /// notification is sent from `WorkerDone::drop`, so waiting for it and
+    /// checking immediately afterwards observes the real ordering.
+    fn wait_for_notification(events: &mut crate::ui::TestReceiver) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if events.try_recv().is_ok() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker never sent a completion notification"
+            );
+            std::thread::yield_now();
+        }
+    }
+
     /// The order the workers rely on: the result sender must close before the
     /// guard notifies, otherwise the desktop wakes to an open-but-empty channel
     /// and never polls again.
@@ -1282,24 +1302,49 @@ mod tests {
         let (tx, rx) = mpsc::channel::<u8>();
         let (notify, mut events) = crate::ui::test_channel();
 
-        std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let _done = WorkerDone(Some(notify));
             // Same ordering as the real workers: the sender is bound as a local
-            // after the guard, so it drops first. Leaving `tx` captured instead
-            // fails the assertions below, which is the pre-fix shape.
+            // declared after the guard, so it drops first. Binding it before the
+            // guard, or leaving `tx` captured, makes the assertion below fail.
             let _sender = tx;
-        })
-        .join()
-        .unwrap();
+        });
 
-        // The notification must be waiting, and the channel must already be
-        // closed rather than merely empty.
-        assert!(events.try_recv().is_ok(), "worker never notified");
+        // Checked while the worker is still unwinding its environment, so the
+        // channel state here reflects the drop order rather than the end state.
+        wait_for_notification(&mut events);
         assert_eq!(
             rx.try_recv(),
             Err(mpsc::TryRecvError::Disconnected),
             "sender must drop before the notification"
         );
+        worker.join().unwrap();
+    }
+
+    /// Sanity check: the probe must see the channel still open when the guard
+    /// notifies under the pre-fix shape, where `tx` stays captured and is
+    /// therefore dropped only after the guard.
+    #[test]
+    fn captured_sender_is_detected_as_the_wrong_order() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (notify, mut events) = crate::ui::test_channel();
+
+        let worker = std::thread::spawn(move || {
+            let _done = WorkerDone(Some(notify));
+            // `tx` is captured, so it outlives every closure local and drops
+            // after the guard. This is the shape the workers had before the fix.
+            let _ = tx.send(1u8);
+        });
+
+        wait_for_notification(&mut events);
+        // The guard notified while the sender was still alive, so the desktop
+        // would have read `Empty` and gone back to sleep. Drain the value the
+        // worker sent to prove the channel was open at notification time.
+        assert!(
+            matches!(rx.try_recv(), Ok(1u8)),
+            "the pre-fix shape must leave the channel open when the guard notifies"
+        );
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1307,20 +1352,19 @@ mod tests {
         let (tx, rx) = mpsc::channel::<u8>();
         let (notify, mut events) = crate::ui::test_channel();
 
-        let result = std::thread::spawn(move || {
+        let worker = std::thread::spawn(move || {
             let _done = WorkerDone(Some(notify));
             let _sender = tx;
             panic!("worker failed");
-        })
-        .join();
-        assert!(result.is_err(), "the worker should have panicked");
+        });
 
-        assert!(events.try_recv().is_ok(), "panic must still notify");
+        wait_for_notification(&mut events);
         assert_eq!(
             rx.try_recv(),
             Err(mpsc::TryRecvError::Disconnected),
-            "a panicking worker must still close its sender"
+            "a panicking worker must still close its sender before notifying"
         );
+        assert!(worker.join().is_err(), "the worker should have panicked");
     }
 
     #[test]
