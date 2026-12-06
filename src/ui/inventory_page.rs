@@ -1719,12 +1719,14 @@ mod tests {
     #[test]
     fn failed_bulk_skin_save_keeps_the_pending_selection() {
         let mut state = state_with(vec![item(1, 1)]);
-        let mut view = InventoryView::default();
-        view.bulk_skin_add = Some(BulkSkinAddState {
-            template: Some(ItemTemplate::NormalWeapon),
-            weapon_def_index: None,
-            selected_skins: BTreeSet::from([(7, 17)]),
-        });
+        let mut view = InventoryView {
+            bulk_skin_add: Some(BulkSkinAddState {
+                template: Some(ItemTemplate::NormalWeapon),
+                weapon_def_index: None,
+                selected_skins: BTreeSet::from([(7, 17)]),
+            }),
+            ..InventoryView::default()
+        };
         state.open_select_window(
             SelectWindowPurpose::BulkSkinPaintKit,
             "paint kits".into(),
