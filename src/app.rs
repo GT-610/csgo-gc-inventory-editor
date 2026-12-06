@@ -1,5 +1,7 @@
 use crate::config::{Config, ConfigLoader};
 use crate::core::GameDir;
+use crate::i18n::set_language;
+use crate::inventory::vdf::VdfValue;
 use crate::inventory::{
     AVAILABLE_ATTRIBUTES, GameTranslation, Inventory, InventoryLoader, ItemAttribute, ItemsGame,
     ItemsGameLoader, LanguageFileParser, get_attribute_fluent_key,
@@ -9,14 +11,14 @@ use crate::online_data::{
     save_cached_data,
 };
 use crate::rcon::RconClient;
-use crate::settings::{Settings, Theme};
-use eframe::egui;
-use egui_i18n::tr;
-use egui_i18n::{load_translations_from_path, set_fallback, set_language};
+use crate::rcon::inventory::{InventoryCommand, InventoryResponse};
+use crate::settings::Settings;
+use crate::tr;
+use iced::futures::channel::mpsc::UnboundedSender;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -28,7 +30,7 @@ pub type SelectWindowItems = Vec<SelectWindowItem>;
 // Type alias for online data fetch result: (data, timestamp, language)
 pub type OnlineDataFetchResult = Result<(OnlineGameData, String, String), String>;
 pub type RconConnectResult = Result<RconClient, String>;
-pub type RconCommandResult = (RconClient, String, Result<String, String>);
+pub type RconCommandResult = (RconClient, Option<InventoryCommand>, Result<String, String>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectWindowPurpose {
@@ -42,30 +44,6 @@ pub enum SelectWindowPurpose {
     AddAttribute,
     RconItemDef,
     RconPaintKit,
-}
-
-impl SelectWindowPurpose {
-    pub fn cache_salt(self) -> &'static str {
-        match self {
-            SelectWindowPurpose::AddItem => "add_item",
-            SelectWindowPurpose::AddWeaponCase => "add_weapon_case",
-            SelectWindowPurpose::EditItemDef => "edit_item_def",
-            SelectWindowPurpose::SelectPaintKit => "select_paint_kit",
-            SelectWindowPurpose::SelectMusicDef => "select_music_def",
-            SelectWindowPurpose::SelectStickerKit => "select_sticker_kit",
-            SelectWindowPurpose::SelectGraffitiTint => "select_graffiti_tint",
-            SelectWindowPurpose::AddAttribute => "add_attribute",
-            SelectWindowPurpose::RconItemDef => "rcon_item_def",
-            SelectWindowPurpose::RconPaintKit => "rcon_paint_kit",
-        }
-    }
-}
-
-fn get_exe_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,16 +73,16 @@ impl Rarity {
         }
     }
 
-    pub fn color(&self) -> Option<egui::Color32> {
+    pub fn color(&self) -> Option<iced::Color> {
         match self {
             Rarity::Default => None,
-            Rarity::Consumer => Some(egui::Color32::from_rgb(176, 195, 217)),
-            Rarity::Industrial => Some(egui::Color32::from_rgb(94, 152, 217)),
-            Rarity::MilSpec => Some(egui::Color32::from_rgb(75, 105, 255)),
-            Rarity::Restricted => Some(egui::Color32::from_rgb(136, 71, 255)),
-            Rarity::Classified => Some(egui::Color32::from_rgb(211, 44, 230)),
-            Rarity::Covert => Some(egui::Color32::from_rgb(235, 75, 75)),
-            Rarity::Contraband => Some(egui::Color32::from_rgb(228, 174, 57)),
+            Rarity::Consumer => Some(iced::Color::from_rgb8(176, 195, 217)),
+            Rarity::Industrial => Some(iced::Color::from_rgb8(94, 152, 217)),
+            Rarity::MilSpec => Some(iced::Color::from_rgb8(75, 105, 255)),
+            Rarity::Restricted => Some(iced::Color::from_rgb8(136, 71, 255)),
+            Rarity::Classified => Some(iced::Color::from_rgb8(211, 44, 230)),
+            Rarity::Covert => Some(iced::Color::from_rgb8(235, 75, 75)),
+            Rarity::Contraband => Some(iced::Color::from_rgb8(228, 174, 57)),
         }
     }
 }
@@ -153,9 +131,19 @@ impl ItemTemplate {
             ItemTemplate::WeaponCase => {}
         }
 
+        if def_index == crate::inventory::storage::STORAGE_UNIT_DEF_INDEX {
+            use crate::inventory::storage::{
+                ATTRIBUTE_STORAGE_ITEM_COUNT, ATTRIBUTE_STORAGE_MODIFIED_AT,
+            };
+            attributes.insert(ATTRIBUTE_STORAGE_ITEM_COUNT, "0".into());
+            attributes.insert(ATTRIBUTE_STORAGE_MODIFIED_AT, "0".into());
+        }
+
         crate::inventory::Item {
             id,
-            inventory: 0,
+            // New items start unacknowledged; the client clears bit 30 by
+            // sending CMsgSetItemPositions with a real position.
+            inventory: crate::inventory::INVENTORY_UNACKNOWLEDGED_INVALID,
             def_index,
             level: 1,
             quality,
@@ -170,6 +158,7 @@ impl ItemTemplate {
             custom_name: None,
             attributes,
             equipped_state: HashMap::new(),
+            passthrough: std::collections::BTreeMap::new(),
         }
     }
 
@@ -194,7 +183,7 @@ impl ItemTemplate {
 
         crate::inventory::Item {
             id,
-            inventory: 0,
+            inventory: crate::inventory::INVENTORY_UNACKNOWLEDGED_INVALID,
             def_index: 1314,
             level: 1,
             quality,
@@ -205,6 +194,7 @@ impl ItemTemplate {
             custom_name: None,
             attributes,
             equipped_state: HashMap::new(),
+            passthrough: std::collections::BTreeMap::new(),
         }
     }
 
@@ -225,6 +215,7 @@ pub enum Page {
     #[default]
     Inventory,
     Rcon,
+    Storage,
     Settings,
 }
 
@@ -245,7 +236,8 @@ pub enum SettingsPage {
 
 #[derive(Clone)]
 pub struct EditItemState {
-    pub level: u32,
+    pub def_index: u32,
+    pub level: String,
     pub custom_name: String,
     pub rarity: u32,
     pub quality: u32,
@@ -256,13 +248,13 @@ pub struct CsgoInventoryEditor {
     pub inventory: Inventory,
     pub items_game: Arc<ItemsGame>,
     pub translations: Arc<GameTranslation>,
-    pub open_item_windows: HashSet<u64>,
+    /// Item ids with an open tab, in the order the tabs were opened.
+    pub open_item_windows: Vec<u64>,
     pub edit_item_states: HashMap<u64, EditItemState>,
     pub select_window_open: bool,
     pub select_window_purpose: Option<SelectWindowPurpose>,
     pub select_window_items: SelectWindowItems,
     pub select_window_search: String,
-    pub select_window_selected: Option<usize>,
     pub select_window_title: String,
     pub select_window_key_header: String,
     pub select_window_value_header: String,
@@ -271,14 +263,8 @@ pub struct CsgoInventoryEditor {
     pub current_language: String,
     pub game_dir: Option<GameDir>,
     pub delete_confirm_item_id: Option<u64>,
-    pub pending_add_item: bool,
     pub selected_template: Option<ItemTemplate>,
     pub show_template_modal: bool,
-    pub pending_paint_kit_select: Option<(u64, u32)>,
-    pub pending_music_def_select: Option<u64>,
-    pub pending_sticker_kit_select: Option<(u64, u32)>,
-    pub pending_graffiti_tint_select: Option<u64>,
-    pub pending_attribute_select: Option<u64>,
     pub settings: Settings,
     pub data_provider: DataProvider,
     pub is_loading_online: bool,
@@ -296,10 +282,14 @@ pub struct CsgoInventoryEditor {
     cached_rarity_names: Vec<(u32, String)>,
     cached_sorted_inventory_indices: Vec<usize>,
     cached_item_indices_by_id: HashMap<u64, usize>,
-    cached_items_count: usize,
     cached_item_display_names: RefCell<HashMap<u64, String>>,
     load_errors: Vec<String>,
-    last_theme: Option<Theme>,
+    /// Recoverable problems: items that were skipped, duplicate ids, and so on.
+    /// The readable part of the inventory remains available.
+    load_warnings: Vec<String>,
+    inventory_source: Option<String>,
+    config_source: Option<String>,
+    worker_notify: Option<UnboundedSender<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -320,6 +310,7 @@ pub struct RconUiState {
     pub give_stattrak: String,
     pub remove_item_id: String,
     pub last_response: String,
+    pub inventory_response: Option<InventoryResponse>,
     pub log: Vec<String>,
 }
 
@@ -342,91 +333,103 @@ impl Default for RconUiState {
             give_stattrak: String::new(),
             remove_item_id: String::new(),
             last_response: String::new(),
+            inventory_response: None,
             log: Vec::new(),
         }
     }
 }
 
-fn init_i18n(language: &str) {
-    let languages_path = get_exe_dir()
-        .join("csgo_gc")
-        .join("editor")
-        .join("languages");
-    if let Err(e) = load_translations_from_path(languages_path.to_string_lossy().as_ref()) {
-        eprintln!("Failed to load translations: {}", e);
-    }
-    set_language(language);
-    set_fallback("en-US");
-}
-
 impl CsgoInventoryEditor {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let settings = Settings::load().unwrap_or_default();
-
-        let mut fonts = egui::FontDefinitions::default();
-
-        let font_path = get_exe_dir()
-            .join("csgo_gc")
-            .join("editor")
-            .join("fonts")
-            .join("JetBrainsMapleMono-Regular.ttf");
-        let font_data = fs::read(&font_path).expect("Failed to read font file");
-
-        fonts.font_data.insert(
-            "JetBrainsMapleMono".to_owned(),
-            Arc::new(egui::FontData::from_owned(font_data)),
-        );
-
-        fonts
-            .families
-            .get_mut(&egui::FontFamily::Proportional)
-            .unwrap()
-            .insert(0, "JetBrainsMapleMono".to_owned());
-
-        fonts
-            .families
-            .get_mut(&egui::FontFamily::Monospace)
-            .unwrap()
-            .push("JetBrainsMapleMono".to_owned());
-
-        cc.egui_ctx.set_fonts(fonts);
-
-        init_i18n(&settings.language);
-
-        let detected_game_dir = GameDir::new().ok();
-
+    pub fn load() -> Self {
+        let settings_result = Settings::load();
         let mut load_errors = Vec::new();
+        let settings = settings_result.unwrap_or_else(|error| {
+            load_errors.push(error);
+            Settings::default()
+        });
+
+        let detected_game_dir = GameDir::new()
+            .map_err(|error| load_errors.push(error.to_string()))
+            .ok();
+        let mut inventory_source = None;
+        let mut load_warnings = Vec::new();
         let inventory = if let Some(ref game_dir) = detected_game_dir {
-            match InventoryLoader::load_from_game_dir(game_dir.path()) {
-                Ok(inv) => inv,
-                Err(e) => {
-                    load_errors.push(format!("Failed to load inventory: {}", e));
+            let result = fs::read_to_string(
+                game_dir
+                    .path()
+                    .join(crate::core::game_dir::INVENTORY_FILE_NAME),
+            )
+            .map_err(|error| error.to_string())
+            .and_then(|source| {
+                InventoryLoader::parse_from_str_with_warnings(&source)
+                    .map(|(inventory, warnings)| (inventory, warnings, source))
+                    .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok((inventory, warnings, source)) => {
+                    if warnings.is_empty() {
+                        inventory_source = Some(source);
+                    }
+                    load_warnings.extend(warnings.messages);
+                    inventory
+                }
+                Err(error) => {
+                    load_errors.push(format!("Failed to load inventory: {error}"));
                     Inventory::default()
                 }
             }
         } else {
-            load_errors.push("Failed to detect game directory".to_string());
             Inventory::default()
+        };
+
+        for duplicate_id in inventory.duplicate_item_ids() {
+            inventory_source = None;
+            load_warnings.push(format!(
+                "Item id {duplicate_id} appears more than once; csgo_gc renumbers duplicates on load"
+            ));
+        }
+
+        let mut config_source = None;
+        let config = if let Some(ref game_dir) = detected_game_dir {
+            let config_path = game_dir.path().join("csgo_gc").join("config.txt");
+            if config_path.exists() {
+                match fs::read_to_string(&config_path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|source| ConfigLoader::parse(&source).map(|config| (config, source)))
+                {
+                    Ok((config, source)) => {
+                        config_source = Some(source);
+                        config
+                    }
+                    Err(error) => {
+                        load_errors.push(format!("Failed to load config: {error}"));
+                        Config::default()
+                    }
+                }
+            } else {
+                Config::default()
+            }
+        } else {
+            Config::default()
         };
 
         let mut items_game = ItemsGame::default();
         let mut translations = GameTranslation::default();
 
         if let Some(ref game_dir) = detected_game_dir {
-            let items_game_path = game_dir
-                .path()
-                .join("csgo")
-                .join("scripts")
-                .join("items")
-                .join("items_game.txt");
+            let items_game_path = resolve_item_schema_path(game_dir.path(), &config);
             if items_game_path.exists() {
                 match ItemsGameLoader::load(&items_game_path) {
                     Ok(ig) => items_game = ig,
-                    Err(e) => load_errors.push(format!("Failed to load items_game.txt: {}", e)),
+                    Err(e) => load_errors.push(format!(
+                        "Failed to load item schema {}: {}",
+                        items_game_path.display(),
+                        e
+                    )),
                 }
             } else {
                 load_errors.push(format!(
-                    "items_game.txt not found: {}",
+                    "Configured item schema not found: {}",
                     items_game_path.display()
                 ));
             }
@@ -478,17 +481,6 @@ impl CsgoInventoryEditor {
             }
         }
 
-        let config = if let Some(ref game_dir) = detected_game_dir {
-            let config_path = game_dir.path().join("csgo_gc").join("config.txt");
-            if config_path.exists() {
-                ConfigLoader::load(&config_path).unwrap_or_default()
-            } else {
-                Config::default()
-            }
-        } else {
-            Config::default()
-        };
-
         let items_game = Arc::new(items_game);
         let translations = Arc::new(translations);
         let rcon_ui = RconUiState {
@@ -502,13 +494,12 @@ impl CsgoInventoryEditor {
             inventory,
             items_game: Arc::clone(&items_game),
             translations: Arc::clone(&translations),
-            open_item_windows: HashSet::new(),
+            open_item_windows: Vec::new(),
             edit_item_states: HashMap::new(),
             select_window_open: false,
             select_window_purpose: None,
             select_window_items: Vec::new(),
             select_window_search: String::new(),
-            select_window_selected: None,
             select_window_title: String::new(),
             select_window_key_header: String::new(),
             select_window_value_header: String::new(),
@@ -517,14 +508,8 @@ impl CsgoInventoryEditor {
             current_language: settings.language.clone(),
             game_dir: detected_game_dir,
             delete_confirm_item_id: None,
-            pending_add_item: false,
             selected_template: None,
             show_template_modal: false,
-            pending_paint_kit_select: None,
-            pending_music_def_select: None,
-            pending_sticker_kit_select: None,
-            pending_graffiti_tint_select: None,
-            pending_attribute_select: None,
             settings: settings.clone(),
             data_provider: DataProvider::Local {
                 items_game: Arc::clone(&items_game),
@@ -545,16 +530,18 @@ impl CsgoInventoryEditor {
             cached_rarity_names: Vec::new(),
             cached_sorted_inventory_indices: Vec::new(),
             cached_item_indices_by_id: HashMap::new(),
-            cached_items_count: 0,
             cached_item_display_names: RefCell::new(HashMap::new()),
             load_errors,
-            last_theme: Some(settings.theme),
+            load_warnings,
+            inventory_source,
+            config_source,
+            worker_notify: None,
         };
 
         // Try to load online data cache on startup
         if let Some((data, timestamp)) = load_cached_data(&settings.language) {
             app.data_provider = DataProvider::Online {
-                data: Arc::new(data.clone()),
+                data: Arc::new(data),
                 items_game,
                 translations,
             };
@@ -562,6 +549,7 @@ impl CsgoInventoryEditor {
         }
 
         app.refresh_display_metadata_cache();
+        app.update_sorted_cache();
         app
     }
 
@@ -604,7 +592,7 @@ impl CsgoInventoryEditor {
         if matches!(self.data_provider, DataProvider::Online { .. }) {
             if let Some((data, timestamp)) = load_cached_data(language) {
                 self.data_provider = DataProvider::Online {
-                    data: Arc::new(data.clone()),
+                    data: Arc::new(data),
                     items_game: Arc::clone(&self.items_game),
                     translations: Arc::clone(&self.translations),
                 };
@@ -627,56 +615,55 @@ impl CsgoInventoryEditor {
         self.refresh_display_metadata_cache();
     }
 
-    pub fn apply_theme(&mut self, ctx: &egui::Context) {
-        let current_theme = self.settings.theme;
+    pub fn set_worker_notify(&mut self, notify: UnboundedSender<()>) {
+        self.worker_notify = Some(notify);
+    }
 
-        if self.last_theme == Some(current_theme) {
-            return;
-        }
-
-        self.last_theme = Some(current_theme);
-
-        match current_theme {
-            Theme::Light => {
-                ctx.set_theme(egui::Theme::Light);
-            }
-            Theme::Dark => {
-                ctx.set_theme(egui::Theme::Dark);
-            }
-            Theme::System => {
-                ctx.set_theme(egui::Theme::from_dark_mode(
-                    ctx.global_style().visuals.dark_mode,
-                ));
-            }
-        }
+    pub fn can_edit_inventory(&self) -> bool {
+        self.inventory_source.is_some() && !self.is_live_rcon() && !self.is_connecting_rcon()
     }
 
     pub fn save_inventory(&mut self) -> Result<(), String> {
-        if self.is_live_rcon() {
-            return Err("RCON is connected; inventory.txt is read-only".to_string());
+        if !self.can_edit_inventory() {
+            return Err(tr!("inventory-read-only"));
         }
-        if let Some(ref game_dir) = self.game_dir {
-            let result = InventoryLoader::save_to_game_dir(&self.inventory, game_dir.path())
-                .map_err(|e| e.to_string());
-            if result.is_ok() {
-                self.update_sorted_cache();
-            }
-            result
-        } else {
-            Err("Game directory not found".to_string())
-        }
+        let game_dir = self
+            .game_dir
+            .as_ref()
+            .ok_or_else(|| "Game directory not found".to_string())?;
+        let path = game_dir
+            .path()
+            .join(crate::core::game_dir::INVENTORY_FILE_NAME);
+        let expected = self
+            .inventory_source
+            .as_deref()
+            .ok_or_else(|| tr!("inventory-read-only"))?;
+        let saved = InventoryLoader::save_if_unchanged(&self.inventory, &path, expected)
+            .map_err(|error| error.to_string())?;
+        self.inventory_source = Some(saved);
+        self.update_sorted_cache();
+        Ok(())
     }
 
     pub fn save_config(&mut self) -> Result<(), String> {
-        if self.is_live_rcon() {
-            return Err("RCON is connected; config.txt is read-only".to_string());
+        if self.is_live_rcon() || self.is_connecting_rcon() {
+            return Err(tr!("readonly-rcon-message"));
         }
-        if let Some(ref game_dir) = self.game_dir {
-            let config_path = game_dir.path().join("csgo_gc").join("config.txt");
-            ConfigLoader::save(&self.config, &config_path).map_err(|e| e.to_string())
-        } else {
-            Err("Game directory not found".to_string())
-        }
+        let game_dir = self
+            .game_dir
+            .as_ref()
+            .ok_or_else(|| "Game directory not found".to_string())?;
+        let path = game_dir.path().join("csgo_gc").join("config.txt");
+        let expected = self
+            .config_source
+            .as_deref()
+            .ok_or_else(|| tr!("config-unavailable"))?;
+        self.config_source = Some(ConfigLoader::save_if_unchanged(
+            &self.config,
+            &path,
+            expected,
+        )?);
+        Ok(())
     }
 
     pub fn is_live_rcon(&self) -> bool {
@@ -712,9 +699,16 @@ impl CsgoInventoryEditor {
 
         let (tx, rx) = mpsc::channel();
         self.rcon_connect_receiver = Some(rx);
+        let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
+            let _done = WorkerDone(notify);
+            // A captured sender is dropped after every local in the closure, so
+            // the guard would notify while the channel is still open and the
+            // desktop would see `Empty` on a worker that already exited. Binding
+            // it as a local declared after the guard makes it drop first.
+            let sender = tx;
             let result = RconClient::connect(&address, port, &password, Duration::from_secs(3));
-            let _ = tx.send(result);
+            let _ = sender.send(result);
         });
     }
 
@@ -723,6 +717,7 @@ impl CsgoInventoryEditor {
         self.rcon_command_receiver = None;
         self.rcon_client = None;
         self.runtime_mode = RuntimeMode::OfflineEdit;
+        self.rcon_ui.inventory_response = None;
         self.push_rcon_log("Disconnected. Offline editing is available.".to_string());
     }
 
@@ -755,6 +750,17 @@ impl CsgoInventoryEditor {
     }
 
     pub fn send_rcon_command(&mut self, command: &str) {
+        self.send_rcon_request(command, None);
+    }
+
+    pub fn send_inventory_rcon(&mut self, request: InventoryCommand) {
+        match request.command() {
+            Ok(command) => self.send_rcon_request(&command, Some(request)),
+            Err(error) => self.status_message = Some(error.to_string()),
+        }
+    }
+
+    fn send_rcon_request(&mut self, command: &str, request: Option<InventoryCommand>) {
         let command = command.trim();
         if command.is_empty() {
             return;
@@ -775,9 +781,13 @@ impl CsgoInventoryEditor {
 
         let (tx, rx) = mpsc::channel();
         self.rcon_command_receiver = Some(rx);
+        let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
+            let _done = WorkerDone(notify);
+            // Dropped before the guard notifies; see the connect worker.
+            let sender = tx;
             let response = client.send_command(&command);
-            let _ = tx.send((client, command, response));
+            let _ = sender.send((client, request, response));
         });
     }
 
@@ -787,11 +797,20 @@ impl CsgoInventoryEditor {
         };
 
         match receiver.try_recv() {
-            Ok((client, _command, response)) => {
+            Ok((client, request, response)) => {
                 self.rcon_command_receiver = None;
                 match response {
                     Ok(response) => {
                         self.rcon_client = Some(client);
+                        if let Some(request) = request {
+                            match request.parse_response(&response) {
+                                Ok(parsed) => self.rcon_ui.inventory_response = Some(parsed),
+                                Err(error) => {
+                                    self.rcon_ui.inventory_response = None;
+                                    self.status_message = Some(error.to_string());
+                                }
+                            }
+                        }
                         self.rcon_ui.last_response = response.clone();
                         self.push_rcon_log(response);
                     }
@@ -853,6 +872,14 @@ impl CsgoInventoryEditor {
         &self.load_errors
     }
 
+    pub fn has_load_warnings(&self) -> bool {
+        !self.load_warnings.is_empty()
+    }
+
+    pub fn get_load_warnings(&self) -> &[String] {
+        &self.load_warnings
+    }
+
     pub fn get_rarity_name(&self, rarity_id: u32) -> String {
         // Find rarity by value and translate its loc_key
         if let Some(rarity) = self
@@ -896,13 +923,11 @@ impl CsgoInventoryEditor {
         self.select_window_value_header = value_header;
         self.select_window_items = items;
         self.select_window_search = String::new();
-        self.select_window_selected = None;
         self.select_window_open = true;
     }
 
     pub fn close_select_window(&mut self) {
         self.select_window_open = false;
-        self.select_window_selected = None;
         self.select_window_for_item = None;
         self.select_window_for_attr = None;
         self.select_window_purpose = None;
@@ -978,7 +1003,11 @@ impl CsgoInventoryEditor {
 
         let mut items: SelectWindowItems = AVAILABLE_ATTRIBUTES
             .iter()
-            .filter(|attr_id| !current_attributes.contains_key(attr_id))
+            .filter(|attr_id| {
+                **attr_id != crate::inventory::ATTRIBUTE_CUSTOM_NAME
+                    && !(270..=273).contains(*attr_id)
+                    && !current_attributes.contains_key(attr_id)
+            })
             .map(|attr_id| {
                 let fluent_key = get_attribute_fluent_key(*attr_id);
                 (attr_id.to_string(), tr!(&fluent_key).to_string(), None)
@@ -1018,21 +1047,25 @@ impl CsgoInventoryEditor {
         let (tx, rx) = mpsc::channel();
         self.online_data_receiver = Some(rx);
 
+        let notify = self.worker_notify.clone();
         std::thread::spawn(move || {
+            let _done = WorkerDone(notify);
+            // Dropped before the guard notifies; see the connect worker.
+            let sender = tx;
             let result =
                 fetch_online_data_with_progress(&language, &mirror_prefix, |_msg: &str| {});
 
             match result {
                 Ok(data) => match save_cached_data(&language, &data) {
                     Ok(timestamp) => {
-                        let _ = tx.send(Ok((data, timestamp, language)));
+                        let _ = sender.send(Ok((data, timestamp, language)));
                     }
                     Err(e) => {
-                        let _ = tx.send(Err(e.to_string()));
+                        let _ = sender.send(Err(e.to_string()));
                     }
                 },
                 Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
+                    let _ = sender.send(Err(e.to_string()));
                 }
             }
         });
@@ -1051,7 +1084,7 @@ impl CsgoInventoryEditor {
                     self.settings.last_online_update = Some(timestamp);
                     self.record_result(self.settings.save(), "save settings");
                     self.data_provider = DataProvider::Online {
-                        data: Arc::new(data.clone()),
+                        data: Arc::new(data),
                         items_game: Arc::clone(&self.items_game),
                         translations: Arc::clone(&self.translations),
                     };
@@ -1085,12 +1118,6 @@ impl CsgoInventoryEditor {
         self.load_online_data();
     }
 
-    pub fn refresh_inventory_cache(&mut self) {
-        if self.cached_items_count != self.inventory.items.len() {
-            self.update_sorted_cache();
-        }
-    }
-
     pub fn get_cached_quality_names(&self) -> &[(u32, String)] {
         &self.cached_quality_names
     }
@@ -1107,9 +1134,24 @@ impl CsgoInventoryEditor {
         self.cached_item_indices_by_id.get(&item_id).copied()
     }
 
-    pub fn mark_inventory_changed(&mut self) {
-        self.cached_items_count = usize::MAX;
-        self.cached_item_display_names.borrow_mut().clear();
+    /// Lets integration tests populate the index caches after they assign
+    /// `inventory.items` directly, without exposing the cache internals.
+    /// Simulates the state after a partial load, where saving is refused.
+    #[cfg(test)]
+    pub fn block_writes_for_tests(&mut self) {
+        self.inventory_source = None;
+    }
+
+    /// Marks the inventory as cleanly loaded so editing is allowed in tests.
+    #[cfg(test)]
+    pub fn set_inventory_snapshot_for_tests(&mut self, source: String) {
+        self.inventory_source = Some(source);
+    }
+
+    #[cfg(test)]
+    pub fn refresh_cache_for_tests(&mut self) {
+        self.update_sorted_cache();
+        self.refresh_display_metadata_cache();
     }
 
     fn update_sorted_cache(&mut self) {
@@ -1123,7 +1165,6 @@ impl CsgoInventoryEditor {
             .enumerate()
             .map(|(idx, item)| (item.id, idx))
             .collect();
-        self.cached_items_count = self.inventory.items.len();
         self.cached_item_display_names.borrow_mut().clear();
     }
 
@@ -1153,13 +1194,12 @@ impl Default for CsgoInventoryEditor {
             inventory: Inventory::default(),
             items_game: Arc::new(ItemsGame::default()),
             translations: Arc::new(GameTranslation::default()),
-            open_item_windows: HashSet::new(),
+            open_item_windows: Vec::new(),
             edit_item_states: HashMap::new(),
             select_window_open: false,
             select_window_purpose: None,
             select_window_items: Vec::new(),
             select_window_search: String::new(),
-            select_window_selected: None,
             select_window_title: String::new(),
             select_window_key_header: String::new(),
             select_window_value_header: String::new(),
@@ -1168,14 +1208,8 @@ impl Default for CsgoInventoryEditor {
             current_language: "en-US".to_string(),
             game_dir: None,
             delete_confirm_item_id: None,
-            pending_add_item: false,
             selected_template: None,
             show_template_modal: false,
-            pending_paint_kit_select: None,
-            pending_music_def_select: None,
-            pending_sticker_kit_select: None,
-            pending_graffiti_tint_select: None,
-            pending_attribute_select: None,
             settings: Settings::default(),
             data_provider: DataProvider::Local {
                 items_game: Arc::new(ItemsGame::default()),
@@ -1196,10 +1230,185 @@ impl Default for CsgoInventoryEditor {
             cached_rarity_names: Vec::new(),
             cached_sorted_inventory_indices: Vec::new(),
             cached_item_indices_by_id: HashMap::new(),
-            cached_items_count: 0,
             cached_item_display_names: RefCell::new(HashMap::new()),
             load_errors: Vec::new(),
-            last_theme: None,
+            load_warnings: Vec::new(),
+            inventory_source: None,
+            config_source: None,
+            worker_notify: None,
         }
+    }
+}
+
+fn resolve_item_schema_path(game_root: &Path, config: &Config) -> PathBuf {
+    let configured_path = config
+        .passthrough
+        .get("item_schema_path")
+        .and_then(VdfValue::as_string)
+        .unwrap_or("csgo/scripts/items/items_game.txt");
+    let path = Path::new(configured_path);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        game_root.join(path)
+    }
+}
+
+/// Notifies the desktop when a background worker ends, including on unwind.
+///
+/// A worker that panics drops its result sender without sending anything. The
+/// desktop only polls the result receivers after a `BackgroundReady` message,
+/// so without this guard the UI would wait forever on a worker that died. The
+/// guard runs on every exit path because it is dropped during unwinding too.
+struct WorkerDone(Option<UnboundedSender<()>>);
+
+impl Drop for WorkerDone {
+    fn drop(&mut self) {
+        if let Some(notify) = self.0.take() {
+            let _ = notify.unbounded_send(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Blocks until the guard has notified, without joining the worker first.
+    ///
+    /// Joining before checking would only observe the end state, where every
+    /// sender is closed regardless of the order the drops happened in. The
+    /// notification is sent from `WorkerDone::drop`, so waiting for it and
+    /// checking immediately afterwards observes the real ordering.
+    fn wait_for_notification(events: &mut crate::ui::TestReceiver) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if events.try_recv().is_ok() {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker never sent a completion notification"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// The order the workers rely on: the result sender must close before the
+    /// guard notifies, otherwise the desktop wakes to an open-but-empty channel
+    /// and never polls again.
+    #[test]
+    fn worker_notification_arrives_after_the_sender_closes() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (notify, mut events) = crate::ui::test_channel();
+
+        let worker = std::thread::spawn(move || {
+            let _done = WorkerDone(Some(notify));
+            // Same ordering as the real workers: the sender is bound as a local
+            // declared after the guard, so it drops first. Binding it before the
+            // guard, or leaving `tx` captured, makes the assertion below fail.
+            let _sender = tx;
+        });
+
+        // Checked while the worker is still unwinding its environment, so the
+        // channel state here reflects the drop order rather than the end state.
+        wait_for_notification(&mut events);
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "sender must drop before the notification"
+        );
+        worker.join().unwrap();
+    }
+
+    /// Sanity check: the probe must see the channel still open when the guard
+    /// notifies if the sender outlives the guard.
+    ///
+    /// The sender is held in an outer scope and the guard in an inner one, so
+    /// the guard notifies while the channel is still open. A second channel then
+    /// holds the worker until the observer has checked, which keeps the result
+    /// deterministic. A payload would prove nothing: `try_recv` returns buffered
+    /// data even after the sender has dropped.
+    #[test]
+    fn a_sender_outliving_the_guard_is_observed_as_an_open_channel() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (notify, mut events) = crate::ui::test_channel();
+        let (release, released) = mpsc::channel::<()>();
+
+        let worker = std::thread::spawn(move || {
+            let _sender = tx;
+            {
+                let _done = WorkerDone(Some(notify));
+            }
+            // The guard has already notified and the sender is still alive, so
+            // the desktop would read `Empty`. Wait for the observer to confirm.
+            let _ = released.recv();
+        });
+
+        wait_for_notification(&mut events);
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "a sender outliving the guard must leave the channel open when it notifies"
+        );
+
+        drop(release);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn a_panicking_worker_still_notifies_and_closes_its_sender() {
+        let (tx, rx) = mpsc::channel::<u8>();
+        let (notify, mut events) = crate::ui::test_channel();
+
+        let worker = std::thread::spawn(move || {
+            let _done = WorkerDone(Some(notify));
+            let _sender = tx;
+            panic!("worker failed");
+        });
+
+        wait_for_notification(&mut events);
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "a panicking worker must still close its sender before notifying"
+        );
+        assert!(worker.join().is_err(), "the worker should have panicked");
+    }
+
+    #[test]
+    fn item_schema_path_defaults_to_the_gc_path() {
+        let config = Config::default();
+        assert_eq!(
+            resolve_item_schema_path(Path::new("game"), &config),
+            Path::new("game/csgo/scripts/items/items_game.txt")
+        );
+    }
+
+    #[test]
+    fn item_schema_path_uses_a_configured_relative_path() {
+        let mut config = Config::default();
+        config.passthrough.insert(
+            "item_schema_path".into(),
+            VdfValue::String("custom/items_game.txt".into()),
+        );
+        assert_eq!(
+            resolve_item_schema_path(Path::new("game"), &config),
+            Path::new("game/custom/items_game.txt")
+        );
+    }
+
+    #[test]
+    fn item_schema_path_keeps_a_configured_absolute_path() {
+        let mut config = Config::default();
+        let configured_path = std::env::temp_dir().join("custom-items_game.txt");
+        config.passthrough.insert(
+            "item_schema_path".into(),
+            VdfValue::String(configured_path.to_string_lossy().into_owned()),
+        );
+        assert_eq!(
+            resolve_item_schema_path(Path::new("game"), &config),
+            configured_path
+        );
     }
 }

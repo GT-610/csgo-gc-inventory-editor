@@ -206,6 +206,7 @@ attr-232 = Spray Remaining
 attr-233 = Spray Color
 load-errors-help = Check that the required game data files (items_game.txt, language files) exist next to the executable in the csgo directory, or verify file permissions.
 load-errors-title = Failed to Load Game Data
+load-warnings-title = Loaded with warnings (some entries were skipped)
 
 # Runtime Mode
 readonly-rcon-message = RCON is connected. inventory.txt and config.txt are read-only until you disconnect.
@@ -217,6 +218,7 @@ config-rcon-enabled = Enable RCON listener:
 config-rcon-bind-address = Bind address:
 config-rcon-port = Port:
 config-rcon-password = Password:
+config-rcon-password-note = The fork allows passwordless RCON only on loopback addresses; configure a password for any other bind address.
 config-log-output = Log output:
 config-rcon-restart-note = csgo_gc reads this configuration at load time. Restart or reload the target GC after changing RCON settings.
 
@@ -250,3 +252,56 @@ rcon-remove = Remove
 rcon-last-response = Last Response
 rcon-log = Log
 rcon-send-this-item = Send via RCON
+
+inventory-read-only = Inventory editing is unavailable. Check the load diagnostics or disconnect RCON.
+load-diagnostics = Load diagnostics
+inventory-id-exhausted = No more item IDs are available.
+invalid-item-level = Enter a valid item level.
+invalid-value = Invalid value for
+unknown-value = Unknown
+previous-page = Previous
+next-page = Next
+rcon-connecting = Connecting…
+rcon-sending = Sending…
+rcon-inventory-title = Live inventory
+rcon-list-limit = Limit (1–500)
+rcon-list-items = List items
+rcon-find-placeholder = Name, definition or ID
+rcon-find-item = Find item
+rcon-full-item-id = Full GC item ID
+rcon-item-info = Item details
+rcon-save-inventory = Save live inventory
+rcon-inventory-saved = Live inventory saved.
+config-unavailable = The GC configuration could not be loaded. Editing is disabled.
+config-rcon-port-invalid = Enter a port from 1 to 65535.
+config-saved = Configuration saved.
+settings-mirror-direct = None (Direct)
+about-rolling-release = Rolling release
+sidebar-storage = Storage Units
+storage-no-units = No Storage Units in this inventory.
+storage-pick-unit = Select a Storage Unit
+storage-contents = Stored items
+storage-contents-empty = This Storage Unit is empty.
+storage-available = Items available to deposit
+storage-no-matches = No items match.
+storage-account = Steam account ID (32-bit)
+storage-account-invalid = Enter the owning Steam account’s nonzero 32-bit ID.
+storage-invalid-count = The saved item count does not match this unit’s contents, or is missing.
+storage-deposit = Deposit
+storage-withdraw = Withdraw
+storage-clock-invalid = The system clock is outside the range supported by the game.
+storage-file-note = Close the game before changing the offline inventory. Depositing an item unequips it.
+storage-delete-blocked = Empty the Storage Unit or withdraw the item before deleting it.
+storage-def-blocked = Withdraw a stored item before changing its definition. Create a new item to change to or from a Storage Unit.
+save-conflict = The file changed on disk. Restart the editor before saving again.
+no-search-results = No items match your search.
+
+modal-discard-message = Discard unsaved changes to "%1"?
+btn-discard = Discard
+
+item-badge-new = New!
+
+tab-overview = All Items
+
+select-template-hint = Choose the template for the new item.
+modal-discard-title = Unsaved changes

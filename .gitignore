@@ -22,6 +22,7 @@ Thumbs.db
 *.lnk
 
 # Build artifacts
+/dist/
 *.exe
 *.dll
 *.so
@@ -37,6 +38,10 @@ Thumbs.db
 *.zip
 *.gz
 *.xz
+
+# Editor runtime data
+/csgo_gc/editor/cache/
+/csgo_gc/editor/settings.json
 
 # Logs
 *.log

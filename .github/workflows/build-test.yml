@@ -2,12 +2,17 @@ name: Build Test
 
 on:
   push:
-    branches: ["main"]
+    branches: [main]
   pull_request:
-    branches: ["main"]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
 
 jobs:
   build:
@@ -16,47 +21,171 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            name: Windows x64
             target: x86_64-pc-windows-msvc
-          - os: macos-latest
-            target: x86_64-apple-darwin
-          - os: macos-latest
-            target: aarch64-apple-darwin
-
+            executable: csgo-inventory-editor.exe
+            # Tests and lints run on this platform.
+            check: true
+          # One macOS runner builds both architectures: `macos-15` is Apple
+          # Silicon, and the Intel target cross-compiles on it. This halves the
+          # scarce macOS runner usage.
+          - os: macos-15
+            name: macOS arm64 + x86_64
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            check: false
+          - os: ubuntu-latest
+            name: Linux x64
+            target: x86_64-unknown-linux-gnu
+            executable: csgo-inventory-editor
+            check: true
     runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
 
     steps:
-      - uses: actions/checkout@v6
-
-      - name: Cache cargo registry
-        uses: actions/cache@v5
+      - uses: actions/checkout@v7
         with:
-          path: ~/.cargo/registry
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-registry-${{ hashFiles('**/Cargo.lock') }}
+          persist-credentials: false
 
-      - name: Cache cargo index
-        uses: actions/cache@v5
+      - name: Install Linux development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            pkg-config libfontconfig1-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev
+
+      # `matrix.targets` lists every target a job builds; single-target jobs set
+      # `matrix.target` instead. Joining them here keeps one shell expression.
+      - name: Resolve target list
+        id: targets
+        shell: bash
+        run: |
+          targets="${{ matrix.targets }}${{ matrix.target }}"
+          echo "list=$targets" >> "$GITHUB_OUTPUT"
+          echo "first=${targets%%,*}" >> "$GITHUB_OUTPUT"
+
+      - name: Install stable Rust
+        shell: bash
+        run: |
+          args=()
+          IFS=',' read -ra list <<< "${{ steps.targets.outputs.list }}"
+          for target in "${list[@]}"; do
+            args+=(--target "$target")
+          done
+          rustup toolchain install stable --profile minimal \
+            --component clippy --component rustfmt "${args[@]}" --no-self-update
+
+      - uses: actions/cache@v6
         with:
-          path: ~/.cargo/git
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-index-${{ hashFiles('**/Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ matrix.os }}-cargo-${{ hashFiles('Cargo.lock') }}
 
-      - name: Cache cargo build
-        uses: actions/cache@v5
-        with:
-          path: target
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-build-target-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Install Rust target (macOS)
-        if: runner.os == 'macOS'
-        run: rustup target add ${{ matrix.target }}
-
-      - name: Check
-        run: cargo check --target ${{ matrix.target }}
+      # Tests, Clippy, and formatting run once per target platform rather than on
+      # every runner. macOS has no testable code of its own (its only conditionals
+      # pick a font name and the `open` command) and the Unix paths are covered by
+      # Linux, so the macOS job spends its scarce runner time on the build alone.
+      - name: Check formatting
+        if: runner.os == 'Windows'
+        run: cargo fmt --all -- --check
 
       - name: Run tests
-        run: cargo test --target ${{ matrix.target }}
+        if: matrix.check
+        run: cargo test --locked --target ${{ steps.targets.outputs.first }}
 
-      - name: Clippy
-        run: cargo clippy --target ${{ matrix.target }} -- -D warnings
+      - name: Run Clippy
+        if: matrix.check
+        run: cargo clippy --locked --all-targets --target ${{ steps.targets.outputs.first }} -- -D warnings
 
-      - name: Format check
-        run: cargo fmt -- --check
+      - name: Build release binaries
+        shell: bash
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
+        run: |
+          IFS=',' read -ra list <<< "${{ steps.targets.outputs.list }}"
+          for target in "${list[@]}"; do
+            cargo build --locked --release --target "$target"
+          done
+
+      # The portable ZIP is assembled with each platform's own archiver, so no
+      # packaging script is committed to the repository.
+      - name: Package portable ZIPs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = '${{ matrix.target }}'
+          $staging = Join-Path $env:RUNNER_TEMP 'staging'
+          New-Item -ItemType Directory -Path $staging -Force | Out-Null
+          Copy-Item "target/$target/release/${{ matrix.executable }}" $staging
+          New-Item -ItemType Directory -Path "$staging/csgo_gc/editor/licenses" -Force | Out-Null
+          Copy-Item LICENSE "$staging/csgo_gc/editor/licenses/MIT.txt"
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $package = "dist/csgo-inventory-editor-$target.zip"
+          Compress-Archive -Path "$staging/*" -DestinationPath $package -CompressionLevel Optimal
+          Get-Item $package | Select-Object Name, Length
+
+      - name: Package portable ZIPs (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          IFS=',' read -ra list <<< "${{ steps.targets.outputs.list }}"
+          mkdir -p dist
+          for target in "${list[@]}"; do
+            staging="$(mktemp -d)"
+            cp "target/$target/release/csgo-inventory-editor" "$staging/csgo-inventory-editor"
+            chmod 755 "$staging/csgo-inventory-editor"
+            mkdir -p "$staging/csgo_gc/editor/licenses"
+            cp LICENSE "$staging/csgo_gc/editor/licenses/MIT.txt"
+            # Run from the staging root so the archive holds relative paths.
+            ( cd "$staging" && zip -q -9 -r "$OLDPWD/dist/csgo-inventory-editor-$target.zip" . )
+            rm -rf "$staging"
+          done
+          ls -l dist
+
+      - name: Verify portable ZIPs (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = '${{ matrix.target }}'
+          $package = "dist/csgo-inventory-editor-$target.zip"
+          $check = Join-Path $env:RUNNER_TEMP 'verify'
+          Expand-Archive -Path $package -DestinationPath $check -Force
+          $expected = @(
+            "${{ matrix.executable }}",
+            'csgo_gc/editor/licenses/MIT.txt'
+          )
+          foreach ($entry in $expected) {
+            if (-not (Test-Path (Join-Path $check $entry))) {
+              throw "Missing from archive: $entry"
+            }
+          }
+          Write-Host "Verified $package"
+
+      - name: Verify portable ZIPs (macOS and Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/csgo-inventory-editor-*.zip)
+          if (( ${#packages[@]} == 0 )); then
+            echo "No portable ZIP was produced" >&2
+            exit 1
+          fi
+          for package in "${packages[@]}"; do
+            unzip -t "$package" > /dev/null
+            # The executable bit must survive, or macOS and Linux users cannot
+            # run the extracted binary without chmod.
+            unzip -Z "$package" | grep -q '^-rwxr-xr-x.*csgo-inventory-editor$'
+            echo "Verified $package"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: csgo-inventory-editor-${{ matrix.os }}
+          path: dist/csgo-inventory-editor-*.zip
+          if-no-files-found: error
+          compression-level: 0

@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 const SERVERDATA_RESPONSE_VALUE: i32 = 0;
@@ -8,6 +8,7 @@ const SERVERDATA_AUTH_RESPONSE: i32 = 2;
 const SERVERDATA_AUTH: i32 = 3;
 const MIN_PACKET_SIZE: i32 = 10;
 const MAX_PACKET_SIZE: i32 = 4096;
+pub(super) const MAX_BODY_SIZE: usize = (MAX_PACKET_SIZE - MIN_PACKET_SIZE) as usize;
 
 #[derive(Debug)]
 struct RconPacket {
@@ -28,16 +29,11 @@ impl RconClient {
         password: &str,
         timeout: Duration,
     ) -> Result<Self, String> {
-        let mut addrs = (address, port)
+        let addrs = (address, port)
             .to_socket_addrs()
             .map_err(|e| format!("Failed to resolve address: {}", e))?;
 
-        let socket_addr = addrs
-            .next()
-            .ok_or_else(|| "No socket address resolved".to_string())?;
-
-        let mut stream =
-            TcpStream::connect_timeout(&socket_addr, timeout).map_err(|e| e.to_string())?;
+        let mut stream = connect_to_any(addrs, timeout)?;
         stream
             .set_read_timeout(Some(timeout))
             .map_err(|e| e.to_string())?;
@@ -104,6 +100,22 @@ impl RconClient {
     }
 }
 
+fn connect_to_any(
+    addrs: impl IntoIterator<Item = SocketAddr>,
+    timeout: Duration,
+) -> Result<TcpStream, String> {
+    let mut last_error = None;
+    for address in addrs {
+        match TcpStream::connect_timeout(&address, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error
+        .map(|error| error.to_string())
+        .unwrap_or_else(|| "No socket address resolved".to_string()))
+}
+
 fn write_packet(
     stream: &mut TcpStream,
     id: i32,
@@ -111,6 +123,12 @@ fn write_packet(
     body: &str,
 ) -> Result<(), String> {
     let body_bytes = body.as_bytes();
+    if body_bytes.len() > MAX_BODY_SIZE {
+        return Err(format!(
+            "RCON packet body exceeds the {} byte limit",
+            MAX_BODY_SIZE
+        ));
+    }
     let size = 4 + 4 + body_bytes.len() + 2;
     if size > i32::MAX as usize {
         return Err("RCON packet is too large".to_string());
@@ -152,4 +170,48 @@ fn read_packet(stream: &mut TcpStream) -> Result<RconPacket, String> {
         packet_type,
         body,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn connected_streams() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = TcpStream::connect(address).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn connection_tries_later_resolved_addresses() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let working_address = listener.local_addr().unwrap();
+        let refused_address = "127.0.0.1:0".parse::<SocketAddr>().unwrap();
+
+        let client = connect_to_any(
+            [refused_address, working_address],
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        let (server, _) = listener.accept().unwrap();
+        assert!(client.local_addr().is_ok());
+        assert!(server.peer_addr().is_ok());
+    }
+
+    #[test]
+    fn packet_body_must_fit_the_source_rcon_limit() {
+        let (mut client, mut server) = connected_streams();
+        let body = "x".repeat(MAX_BODY_SIZE);
+        write_packet(&mut client, 1, SERVERDATA_EXECCOMMAND, &body).unwrap();
+        let mut size = [0; 4];
+        server.read_exact(&mut size).unwrap();
+        assert_eq!(i32::from_le_bytes(size), MAX_PACKET_SIZE);
+
+        let oversized = "x".repeat(MAX_BODY_SIZE + 1);
+        let error = write_packet(&mut client, 2, SERVERDATA_EXECCOMMAND, &oversized).unwrap_err();
+        assert!(error.contains("byte limit"));
+    }
 }

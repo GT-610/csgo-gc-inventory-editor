@@ -5,6 +5,7 @@ pub mod language_file;
 pub mod loader;
 pub mod models;
 pub mod parser;
+pub mod storage;
 pub mod vdf;
 
 pub use item_attribute::{
@@ -18,5 +19,9 @@ pub use items_game::{
 pub use items_game_loader::{ItemsGameLoadError, ItemsGameLoader};
 pub use language_file::{LanguageFileLoadError, LanguageFileParser};
 pub use loader::{InventoryLoadError, InventoryLoader, InventorySaveError};
-pub use models::{DefaultEquip, Inventory, Item};
+pub use models::{
+    ATTRIBUTE_CUSTOM_NAME, DefaultEquip, INVENTORY_UNACKNOWLEDGED_INVALID,
+    INVENTORY_UNACKNOWLEDGED_MASK, Inventory, Item,
+};
+pub use parser::{ParseWarnings, VdfInventoryParser};
 pub use vdf::VdfParser;

@@ -206,3 +206,103 @@ inventory-error-title = 读取库存错误
 inventory-error-help = 请检查游戏目录设置或文件权限
 load-errors-help = 请确保可执行文件旁边的 csgo 目录中包含所需的游戏数据文件（items_game.txt、语言文件），或检查文件权限。
 load-errors-title = 游戏数据加载失败
+load-warnings-title = 加载完成但有警告（部分条目被跳过）
+
+# Runtime Mode
+readonly-rcon-message = RCON 已连接。断开前 inventory.txt 和 config.txt 为只读。
+
+# Config RCON
+appid-override = App ID 覆盖:
+config-rcon-title = 目标 GC RCON
+config-rcon-enabled = 启用 RCON 监听:
+config-rcon-bind-address = 绑定地址:
+config-rcon-port = 端口:
+config-rcon-password = 密码:
+config-rcon-password-note = 此 fork 仅允许在回环地址上无密码监听 RCON；绑定到其他地址时必须设置密码。
+config-log-output = 日志输出:
+config-rcon-restart-note = csgo_gc 只在加载时读取此配置。修改 RCON 设置后需要重启或重新加载目标 GC。
+
+# RCON Page
+rcon-title = RCON
+rcon-status-connected = 已连接。离线文件为只读。
+rcon-status-disconnected = 未连接。可以进行离线编辑。
+rcon-address = 地址:
+rcon-port = 端口:
+rcon-password = 密码:
+rcon-connect = 连接
+rcon-disconnect = 断开
+rcon-raw-command = 原始命令
+rcon-send = 发送
+rcon-ping = Ping
+rcon-status = 状态
+rcon-help = 帮助
+rcon-clients = 客户端
+rcon-refresh-inventory = 刷新库存
+rcon-give-item = 给予物品
+rcon-defindex = DefIndex:
+rcon-count = 数量:
+rcon-paint = 皮肤:
+rcon-seed = 种子:
+rcon-wear = 磨损:
+rcon-stattrak = StatTrak:
+rcon-give = 给予
+rcon-remove-item = 移除物品
+rcon-item-id = 物品 ID
+rcon-remove = 移除
+rcon-last-response = 最近响应
+rcon-log = 日志
+rcon-send-this-item = 通过 RCON 发送
+sidebar-rcon = RCON
+
+inventory-read-only = 库存处于只读状态。请检查加载诊断或断开 RCON。
+load-diagnostics = 加载诊断
+inventory-id-exhausted = 库存物品 ID 已用尽。
+invalid-item-level = 请输入有效的物品等级。
+invalid-value = 数值无效
+unknown-value = 未知
+previous-page = 上一页
+next-page = 下一页
+rcon-connecting = 正在连接…
+rcon-sending = 正在发送…
+rcon-inventory-title = 实时库存
+rcon-list-limit = 数量上限（1–500）
+rcon-list-items = 列出物品
+rcon-find-placeholder = 名称、定义编号或物品 ID
+rcon-find-item = 查找物品
+rcon-full-item-id = 完整的 GC 物品 ID
+rcon-item-info = 物品详情
+rcon-save-inventory = 保存实时库存
+rcon-inventory-saved = 已保存实时库存。
+config-unavailable = 无法读取 GC 配置，已禁用编辑。
+config-rcon-port-invalid = 请输入 1 到 65535 之间的端口号。
+config-saved = 配置已保存。
+settings-mirror-direct = 不使用镜像（直连）
+about-rolling-release = 滚动发布
+sidebar-storage = 存储单元
+storage-no-units = 当前库存中没有存储单元。
+storage-pick-unit = 选择存储单元
+storage-contents = 已存物品
+storage-contents-empty = 此存储单元为空。
+storage-available = 可存入的物品
+storage-no-matches = 没有匹配的物品。
+storage-account = Steam 账户 ID（32 位）
+storage-account-invalid = 请输入此库存所属账户的 32 位 Steam ID（非零）。
+storage-invalid-count = 此单元的存档计数缺失或与实际内容不符。
+storage-deposit = 存入
+storage-withdraw = 取出
+storage-clock-invalid = 系统时间超出了游戏支持的范围。
+storage-file-note = 修改离线库存前请关闭游戏。存入时会卸下物品。
+storage-delete-blocked = 请先清空存储单元或取出该物品，再删除。
+storage-def-blocked = 修改物品定义前请先取出已存物品。要转换为存储单元或从存储单元转换，请新建物品。
+save-conflict = 磁盘上的文件已发生变化。请重新启动编辑器后再保存。
+no-search-results = 未找到匹配的物品。
+
+modal-discard-message = 确定要放弃对 "%1" 的未保存修改吗？
+btn-discard = 放弃修改
+
+item-badge-new = 新
+
+tab-overview = 全部物品
+
+select-template-hint = 请选择新物品的模板。
+modal-discard-title = 未保存的修改
