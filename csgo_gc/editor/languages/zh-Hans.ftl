@@ -22,6 +22,7 @@ settings-skin-picker = 皮肤选择
 settings-allow-cross-weapon-paint-kits = 允许使用其它武器的皮肤
 settings-cross-weapon-paint-kit-note = 默认关闭：皮肤选择列表只列出在线数据中属于当前武器的皮肤。开启后列出全部皮肤，离线模式本来就列出全部。GC 两种情况都接受，但跨武器皮肤在游戏内没有对应的贴图布局，会渲染错乱。
 warning-cross-weapon-paint-kit = 跨武器皮肤：游戏内贴图会渲染错乱。
+paint-kit-none = （无涂装）
 theme-light = 亮色
 theme-dark = 暗色
 theme-system = 跟随系统

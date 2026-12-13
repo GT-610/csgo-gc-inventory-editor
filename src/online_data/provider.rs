@@ -313,13 +313,12 @@ impl DataProvider {
                         .collect();
                 }
                 // Keep "no paint" reachable, exactly as the per-weapon list does.
-                if let Some((id, name)) = items_game
-                    .create_paint_kit_select_list(translations)
-                    .into_iter()
-                    .find(|(id, _)| id == "0")
-                {
-                    items.push((id, name, None));
-                }
+                // A schema that omits kit 0 would otherwise drop it here while
+                // the weapon-scoped list still maps the catalog's `null` to 0.
+                let no_paint_name = items_game
+                    .get_paint_kit_display_name(0, translations)
+                    .unwrap_or_else(|| crate::tr!("paint-kit-none"));
+                items.push(("0".to_string(), no_paint_name, None));
                 // A kit normally appears under one weapon only; deduplicate
                 // anyway so a shared kit is listed once.
                 items.sort_by_key(|(key, _, _)| key.parse::<u32>().unwrap_or(0));
@@ -487,6 +486,34 @@ mod tests {
         }
     }
 
+    fn paint_kit(name: &str, description: &str) -> IGPaintKit {
+        IGPaintKit {
+            name: name.into(),
+            description_string: description.into(),
+            description_tag: format!("#{description}"),
+        }
+    }
+
+    fn inventory_with_skins(
+        skins: HashMap<String, HashMap<String, InventorySkinItem>>,
+    ) -> InventoryData {
+        InventoryData {
+            skins,
+            crates: HashMap::new(),
+            collectibles: HashMap::new(),
+            stickers: HashMap::new(),
+            graffiti: HashMap::new(),
+            music_kits: HashMap::new(),
+            keychains: HashMap::new(),
+            highlights: HashMap::new(),
+            agents: HashMap::new(),
+            patches: HashMap::new(),
+            keys: HashMap::new(),
+            sticker_slabs: HashMap::new(),
+            tools: HashMap::new(),
+        }
+    }
+
     #[test]
     fn global_skin_catalog_flattens_valid_weapon_paint_pairs() {
         let skins = HashMap::from([
@@ -579,43 +606,24 @@ mod tests {
 
     #[test]
     fn cross_weapon_paint_kit_list_lists_every_known_kit_once() {
-        let paint_kit = |name: &str, description: &str| IGPaintKit {
-            name: name.into(),
-            description_string: description.into(),
-            description_tag: format!("#{description}"),
-        };
-        let inventory = InventoryData {
-            skins: HashMap::from([
-                (
-                    "7".into(),
-                    HashMap::from([
-                        ("null".into(), skin("AK-47")),
-                        ("44".into(), skin("AK-47 | Redline")),
-                        ("45".into(), skin("AK-47 | Blue Laminate")),
-                        // Not a paint kit in the local schema: skip it.
-                        ("999".into(), skin("Missing Local Paint")),
-                    ]),
-                ),
-                (
-                    "8".into(),
-                    // The same kit listed under a second weapon must still
-                    // appear once.
-                    HashMap::from([("45".into(), skin("AK-47 | Blue Laminate"))]),
-                ),
-            ]),
-            crates: HashMap::new(),
-            collectibles: HashMap::new(),
-            stickers: HashMap::new(),
-            graffiti: HashMap::new(),
-            music_kits: HashMap::new(),
-            keychains: HashMap::new(),
-            highlights: HashMap::new(),
-            agents: HashMap::new(),
-            patches: HashMap::new(),
-            keys: HashMap::new(),
-            sticker_slabs: HashMap::new(),
-            tools: HashMap::new(),
-        };
+        let inventory = inventory_with_skins(HashMap::from([
+            (
+                "7".into(),
+                HashMap::from([
+                    ("null".into(), skin("AK-47")),
+                    ("44".into(), skin("AK-47 | Redline")),
+                    ("45".into(), skin("AK-47 | Blue Laminate")),
+                    // Not a paint kit in the local schema: skip it.
+                    ("999".into(), skin("Missing Local Paint")),
+                ]),
+            ),
+            (
+                "8".into(),
+                // The same kit listed under a second weapon must still
+                // appear once.
+                HashMap::from([("45".into(), skin("AK-47 | Blue Laminate"))]),
+            ),
+        ]));
         let items_game = Arc::new(ItemsGame {
             paint_kits: HashMap::from([
                 (0, paint_kit("default", "Default")),
@@ -664,6 +672,43 @@ mod tests {
                 ("44".into(), "Redline".into(), None),
                 ("45".into(), "Blue Laminate".into(), None),
                 ("46".into(), "Local Only".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn cross_weapon_paint_kit_list_keeps_no_paint_without_a_local_kit_zero() {
+        // A configured schema may omit kit 0 entirely; the weapon-scoped list
+        // still maps the catalog's `null` entry to 0, so the cross-weapon list
+        // must not lose that entry.
+        crate::i18n::set_language("en-US");
+        let items_game = Arc::new(ItemsGame {
+            paint_kits: HashMap::from([(44, paint_kit("redline", "Redline"))]),
+            ..ItemsGame::default()
+        });
+        let online = DataProvider::Online {
+            data: Arc::new(OnlineGameData {
+                inventory: Some(inventory_with_skins(HashMap::from([(
+                    "7".into(),
+                    HashMap::from([
+                        ("null".into(), skin("AK-47")),
+                        ("44".into(), skin("AK-47 | Redline")),
+                    ]),
+                )]))),
+            }),
+            items_game,
+            translations: Arc::new(GameTranslation::default()),
+        };
+
+        assert_eq!(
+            online.create_all_paint_kit_select_list(),
+            vec![
+                ("0".into(), "(No paint)".into(), None),
+                (
+                    "44".into(),
+                    "AK-47 | Redline".into(),
+                    Some("#4B69FF".into())
+                ),
             ]
         );
     }
