@@ -63,6 +63,13 @@ pub struct Settings {
     pub theme: Theme,
     #[serde(default)]
     pub mirror_site: MirrorSite,
+    /// Offer every paint kit in the skin picker instead of only the ones the
+    /// online catalog lists for the selected weapon. Cross-weapon skins have no
+    /// matching texture layout, so the game renders them scrambled; csgo_gc
+    /// accepts them either way, which is why this is an editor preference and
+    /// not a `config.txt` key.
+    #[serde(default)]
+    pub allow_cross_weapon_paint_kits: bool,
     #[serde(default)]
     pub last_online_update: Option<String>,
     #[serde(default)]
@@ -92,6 +99,7 @@ impl Default for Settings {
             language: "en-US".to_string(),
             theme: Theme::default(),
             mirror_site: MirrorSite::default(),
+            allow_cross_weapon_paint_kits: false,
             last_online_update: None,
             rcon: RconClientSettings::default(),
         }
@@ -133,5 +141,26 @@ impl Settings {
 
     pub fn set_language(&mut self, language: String) {
         self.language = language;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_saved_before_the_paint_kit_switch_still_load_with_it_off() {
+        let previous = r#"{
+            "language": "en-US",
+            "theme": "Dark",
+            "mirror_site": "None",
+            "last_online_update": null,
+            "rcon": { "address": "127.0.0.1", "port": 37016, "password": "" }
+        }"#;
+        let settings: Settings = serde_json::from_str(previous).expect("previous settings parse");
+        assert!(
+            !settings.allow_cross_weapon_paint_kits,
+            "an upgraded install must keep the weapon-scoped picker"
+        );
     }
 }
