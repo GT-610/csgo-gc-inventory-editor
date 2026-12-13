@@ -19,6 +19,7 @@ pub enum SettingsMessage {
     Language(Language),
     Theme(Theme),
     Mirror(MirrorSite),
+    AllowCrossWeaponPaintKits(bool),
     UpdateOnline,
     OpenRepository,
 }
@@ -171,6 +172,10 @@ pub fn update(state: &mut CsgoInventoryEditor, form: &mut SettingsForm, msg: Set
         }
         SettingsMessage::Mirror(site) => {
             state.settings.mirror_site = site;
+            state.record_result(state.settings.save(), "save settings");
+        }
+        SettingsMessage::AllowCrossWeaponPaintKits(value) => {
+            state.settings.allow_cross_weapon_paint_kits = value;
             state.record_result(state.settings.save(), "save settings");
         }
         SettingsMessage::UpdateOnline if !state.is_loading_online => state.request_manual_update(),
@@ -558,6 +563,12 @@ fn settings_view(state: &CsgoInventoryEditor) -> Element<'_, SettingsMessage> {
             ),
             form_row("settings-last-update", text(last_update).into()),
             update_controls,
+            rule::horizontal(1),
+            text(tr!("settings-skin-picker")).size(20),
+            checkbox(state.settings.allow_cross_weapon_paint_kits)
+                .label(tr!("settings-allow-cross-weapon-paint-kits"))
+                .on_toggle(SettingsMessage::AllowCrossWeaponPaintKits),
+            text(tr!("settings-cross-weapon-paint-kit-note")).width(Fill),
         ]
         .spacing(12)
         .padding([4, 16])

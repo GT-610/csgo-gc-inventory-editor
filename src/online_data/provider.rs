@@ -271,6 +271,64 @@ impl DataProvider {
         }
     }
 
+    /// Every paint kit, for the cross-weapon picker option. Online names already
+    /// carry the weapon prefix ("AK-47 | Redline"), so the list shows which
+    /// weapon a kit normally belongs to even when it is offered for another.
+    pub fn create_all_paint_kit_select_list(&self) -> Vec<(String, String, Option<String>)> {
+        match self {
+            DataProvider::Local {
+                items_game,
+                translations,
+            } => items_game
+                .create_paint_kit_select_list(translations)
+                .into_iter()
+                .map(|(id, name)| (id, name, None))
+                .collect(),
+            DataProvider::Online {
+                data,
+                items_game,
+                translations,
+            } => {
+                let mut items: Vec<(String, String, Option<String>)> = Vec::new();
+                if let Some(ref inventory) = data.inventory {
+                    for skins in inventory.skins.values() {
+                        for (paint_id, skin) in skins {
+                            let Ok(paint_id) = paint_id.parse::<u32>() else {
+                                continue;
+                            };
+                            if paint_id == 0 || !items_game.paint_kits.contains_key(&paint_id) {
+                                continue;
+                            }
+                            let color = skin.rarity.as_ref().map(|rarity| rarity.color.clone());
+                            items.push((paint_id.to_string(), skin.name.clone(), color));
+                        }
+                    }
+                }
+                // No usable online catalog: fall back to the whole local table.
+                if items.is_empty() {
+                    return items_game
+                        .create_paint_kit_select_list(translations)
+                        .into_iter()
+                        .map(|(id, name)| (id, name, None))
+                        .collect();
+                }
+                // Keep "no paint" reachable, exactly as the per-weapon list does.
+                if let Some((id, name)) = items_game
+                    .create_paint_kit_select_list(translations)
+                    .into_iter()
+                    .find(|(id, _)| id == "0")
+                {
+                    items.push((id, name, None));
+                }
+                // A kit normally appears under one weapon only; deduplicate
+                // anyway so a shared kit is listed once.
+                items.sort_by_key(|(key, _, _)| key.parse::<u32>().unwrap_or(0));
+                items.dedup_by_key(|(key, _, _)| key.parse::<u32>().unwrap_or(0));
+                items
+            }
+        }
+    }
+
     pub fn create_all_skin_select_list(&self) -> Vec<(String, String, Option<String>)> {
         let DataProvider::Online {
             data, items_game, ..
@@ -517,5 +575,96 @@ mod tests {
             translations: Arc::new(GameTranslation::default()),
         };
         assert!(local.create_all_skin_select_list().is_empty());
+    }
+
+    #[test]
+    fn cross_weapon_paint_kit_list_lists_every_known_kit_once() {
+        let paint_kit = |name: &str, description: &str| IGPaintKit {
+            name: name.into(),
+            description_string: description.into(),
+            description_tag: format!("#{description}"),
+        };
+        let inventory = InventoryData {
+            skins: HashMap::from([
+                (
+                    "7".into(),
+                    HashMap::from([
+                        ("null".into(), skin("AK-47")),
+                        ("44".into(), skin("AK-47 | Redline")),
+                        ("45".into(), skin("AK-47 | Blue Laminate")),
+                        // Not a paint kit in the local schema: skip it.
+                        ("999".into(), skin("Missing Local Paint")),
+                    ]),
+                ),
+                (
+                    "8".into(),
+                    // The same kit listed under a second weapon must still
+                    // appear once.
+                    HashMap::from([("45".into(), skin("AK-47 | Blue Laminate"))]),
+                ),
+            ]),
+            crates: HashMap::new(),
+            collectibles: HashMap::new(),
+            stickers: HashMap::new(),
+            graffiti: HashMap::new(),
+            music_kits: HashMap::new(),
+            keychains: HashMap::new(),
+            highlights: HashMap::new(),
+            agents: HashMap::new(),
+            patches: HashMap::new(),
+            keys: HashMap::new(),
+            sticker_slabs: HashMap::new(),
+            tools: HashMap::new(),
+        };
+        let items_game = Arc::new(ItemsGame {
+            paint_kits: HashMap::from([
+                (0, paint_kit("default", "Default")),
+                (44, paint_kit("redline", "Redline")),
+                (45, paint_kit("blue_laminate", "Blue Laminate")),
+                // In the local schema but absent from the online catalog.
+                (46, paint_kit("local_only", "Local Only")),
+            ]),
+            ..ItemsGame::default()
+        });
+        let online = DataProvider::Online {
+            data: Arc::new(OnlineGameData {
+                inventory: Some(inventory),
+            }),
+            items_game: items_game.clone(),
+            translations: Arc::new(GameTranslation::default()),
+        };
+
+        assert_eq!(
+            online.create_all_paint_kit_select_list(),
+            vec![
+                ("0".into(), "Default".into(), None),
+                (
+                    "44".into(),
+                    "AK-47 | Redline".into(),
+                    Some("#4B69FF".into())
+                ),
+                (
+                    "45".into(),
+                    "AK-47 | Blue Laminate".into(),
+                    Some("#4B69FF".into())
+                ),
+            ]
+        );
+
+        // Offline mode has no weapon mapping at all, so it offers the whole
+        // local table, which is what the picker already showed per weapon.
+        let local = DataProvider::Local {
+            items_game,
+            translations: Arc::new(GameTranslation::default()),
+        };
+        assert_eq!(
+            local.create_all_paint_kit_select_list(),
+            vec![
+                ("0".into(), "Default".into(), None),
+                ("44".into(), "Redline".into(), None),
+                ("45".into(), "Blue Laminate".into(), None),
+                ("46".into(), "Local Only".into(), None),
+            ]
+        );
     }
 }

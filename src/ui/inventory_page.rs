@@ -486,7 +486,7 @@ impl InventoryView {
                     .width(Fill)
                     .into()
             });
-        column![
+        let mut panel = column![
             row![
                 text(&state.select_window_title).size(22).width(Fill),
                 button(text(tr!("btn-cancel"))).on_press(Message::DismissPicker)
@@ -499,11 +499,15 @@ impl InventoryView {
                 text(&state.select_window_value_header)
             ]
             .spacing(12),
-            scrollable(column(entries).spacing(3).padding([0, 10])).height(Fill),
         ]
         .spacing(10)
-        .height(Fill)
-        .into()
+        .height(Fill);
+        if paint_picker_shows_any_weapon(state) {
+            panel = panel.push(text(tr!("warning-cross-weapon-paint-kit")));
+        }
+        panel
+            .push(scrollable(column(entries).spacing(3).padding([0, 10])).height(Fill))
+            .into()
     }
 
     fn bulk_skin_picker<'a>(&'a self, state: &'a CsgoInventoryEditor) -> Element<'a, Message> {
@@ -894,7 +898,11 @@ impl InventoryView {
                     "select-paintkit",
                     "header-paintkit-id",
                     "header-paintkit-name",
-                    state.create_skin_select_list_for_weapon(def),
+                    if state.settings.allow_cross_weapon_paint_kits {
+                        state.create_all_paint_kit_select_list()
+                    } else {
+                        state.create_skin_select_list_for_weapon(def)
+                    },
                 )
             }
             SelectMusicDef => (
@@ -1060,6 +1068,16 @@ impl InventoryView {
             state.inventory.items.truncate(previous_size);
         }
     }
+}
+
+/// True when the paint-kit picker lists kits for every weapon, so the in-game
+/// texture warning belongs above the list.
+fn paint_picker_shows_any_weapon(state: &CsgoInventoryEditor) -> bool {
+    state.settings.allow_cross_weapon_paint_kits
+        && matches!(
+            state.select_window_purpose,
+            Some(SelectWindowPurpose::SelectPaintKit | SelectWindowPurpose::RconPaintKit)
+        )
 }
 
 fn parse_bulk_skin_key(value: &str, selected_weapon: Option<u32>) -> Option<(u32, u32)> {

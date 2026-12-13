@@ -1049,6 +1049,11 @@ impl CsgoInventoryEditor {
             .create_skin_select_list_for_weapon(weapon_id)
     }
 
+    /// Every paint kit, for the cross-weapon picker option.
+    pub fn create_all_paint_kit_select_list(&self) -> SelectWindowItems {
+        self.data_provider.create_all_paint_kit_select_list()
+    }
+
     pub fn create_all_skin_select_list(&self) -> SelectWindowItems {
         self.data_provider.create_all_skin_select_list()
     }
