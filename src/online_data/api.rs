@@ -87,7 +87,7 @@ pub fn save_cached_data(language: &str, data: &OnlineGameData) -> Result<String,
         fs::create_dir_all(&cache_dir).map_err(|e| ApiError::Cache(e.to_string()))?;
     }
 
-    let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let timestamp = now_timestamp();
 
     if let Some(ref inventory) = data.inventory {
         save_cache_file_single(language, "inventory.json", inventory)?;
@@ -102,6 +102,13 @@ pub fn save_cached_data(language: &str, data: &OnlineGameData) -> Result<String,
     fs::write(&meta_file, meta_content).map_err(|e| ApiError::Cache(e.to_string()))?;
 
     Ok(timestamp)
+}
+
+/// The `YYYY-MM-DD HH:MM:SS` local-time stamp shown next to the cached data.
+fn now_timestamp() -> String {
+    jiff::ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
 
 fn save_cache_file_single<T: serde::Serialize>(
@@ -172,4 +179,29 @@ where
     };
 
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cache_timestamp_keeps_the_displayed_shape() {
+        let timestamp = now_timestamp();
+        let chars: Vec<char> = timestamp.chars().collect();
+        assert_eq!(chars.len(), 19, "unexpected timestamp: {timestamp}");
+        for (position, expected) in [(4, '-'), (7, '-'), (10, ' '), (13, ':'), (16, ':')] {
+            assert_eq!(
+                chars[position], expected,
+                "unexpected timestamp: {timestamp}"
+            );
+        }
+        assert!(
+            chars
+                .iter()
+                .filter(|c| **c != '-' && **c != ' ' && **c != ':')
+                .all(char::is_ascii_digit),
+            "unexpected timestamp: {timestamp}"
+        );
+    }
 }
