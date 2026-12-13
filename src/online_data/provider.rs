@@ -304,13 +304,15 @@ impl DataProvider {
                         }
                     }
                 }
-                // No usable online catalog: fall back to the whole local table.
+                // No usable online catalog: seed the list from the whole local
+                // table, then finish it exactly like the online result below.
                 if items.is_empty() {
-                    return items_game
-                        .create_paint_kit_select_list(translations)
-                        .into_iter()
-                        .map(|(id, name)| (id, name, None))
-                        .collect();
+                    items.extend(
+                        items_game
+                            .create_paint_kit_select_list(translations)
+                            .into_iter()
+                            .map(|(id, name)| (id, name, None)),
+                    );
                 }
                 // Keep "no paint" reachable, exactly as the per-weapon list does.
                 // A schema that omits kit 0 would otherwise drop it here while
@@ -709,6 +711,39 @@ mod tests {
                     "AK-47 | Redline".into(),
                     Some("#4B69FF".into())
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn cross_weapon_paint_kit_list_keeps_no_paint_in_the_empty_catalog_fallback() {
+        // Same schema, but the catalog only has entries that do not survive
+        // filtering (`null` and an unknown kit). The fallback to the local table
+        // must still end up with a no-paint entry, like the weapon-scoped list.
+        crate::i18n::set_language("en-US");
+        let items_game = Arc::new(ItemsGame {
+            paint_kits: HashMap::from([(44, paint_kit("redline", "Redline"))]),
+            ..ItemsGame::default()
+        });
+        let online = DataProvider::Online {
+            data: Arc::new(OnlineGameData {
+                inventory: Some(inventory_with_skins(HashMap::from([(
+                    "7".into(),
+                    HashMap::from([
+                        ("null".into(), skin("AK-47")),
+                        ("999".into(), skin("Unknown Kit")),
+                    ]),
+                )]))),
+            }),
+            items_game,
+            translations: Arc::new(GameTranslation::default()),
+        };
+
+        assert_eq!(
+            online.create_all_paint_kit_select_list(),
+            vec![
+                ("0".into(), "(No paint)".into(), None),
+                ("44".into(), "Redline".into(), None),
             ]
         );
     }
